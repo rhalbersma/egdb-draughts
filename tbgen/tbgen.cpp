@@ -3539,22 +3539,32 @@ std::uint8_t pwdl_quiet(Pos const& p0)
 // decompressed blocks, its byte is asked for, and read in a second step.
 void pwdl_quiet_batch(Pos const* ps, std::size_t n, std::uint8_t* out)
 {
-        struct Q { sl::Table const* t; sl::Token tok; std::uint8_t const* z; unsigned shift; };
+        // no initialisation of the 64 entries on every call: only the first n are used
+        struct Q { sl::Table const* t; std::uint8_t const* page; std::uint8_t const* line; std::uint32_t at; std::uint8_t const* z; unsigned shift; ZFile const* zf; std::uint64_t byte; };
         Q q[64];
+        // a pointer into the cache of decompressed blocks stays valid only if no block is ever evicted; otherwise the byte
+        // is asked for in the first step and read through the cache again in the last
+        static bool const stable = [] { std::uint64_t blocks = 0; for (auto const& [m, f] : g_probe) blocks += f.wdl[0].nblocks + f.wdl[1].nblocks + f.depth.nblocks; return blocks <= g_cache_bytes / ZBLOCK; }();
         for (std::size_t k = 0; k < n; ++k) {
                 Pos const p = stored_pos(ps[k]);
                 Material const m = material_of(p);
                 ProbeFiles const& f = probe_files(m);
                 std::uint64_t const i = mat_index(m).index(p);
-                if (f.pg[p.stm].fn) { q[k].t = &f.pg[p.stm]; q[k].t->prep(*q[k].t, i, q[k].tok); }
-                else {
-                        q[k].t = nullptr; q[k].shift = unsigned(2 * (i & 3));
+                if (f.pg[p.stm].fn) {
+                        sl::Token tok;
+                        q[k].t = &f.pg[p.stm]; q[k].t->prep(*q[k].t, i, tok);
+                        q[k].page = tok.page; q[k].at = tok.t;
+                } else {
+                        q[k].t = nullptr; q[k].shift = unsigned(2 * (i & 3)); q[k].zf = &f.wdl[p.stm]; q[k].byte = i >> 2;
                         q[k].z = zread(f.wdl[p.stm], (i >> 2) / ZBLOCK, [&](std::uint8_t const* blk) { return blk + (i >> 2) % ZBLOCK; });
                         _mm_prefetch(reinterpret_cast<char const*>(q[k].z), _MM_HINT_T0);
                 }
         }
-        for (std::size_t k = 0; k < n; ++k) if (q[k].t) q[k].t->locate(*q[k].t, q[k].tok);
-        for (std::size_t k = 0; k < n; ++k) out[k] = q[k].t ? std::uint8_t(q[k].t->read(*q[k].t, q[k].tok)) : std::uint8_t(*q[k].z >> q[k].shift & 3);
+        for (std::size_t k = 0; k < n; ++k) if (q[k].t) { sl::Token tok{ q[k].page, nullptr, q[k].at }; q[k].t->locate(*q[k].t, tok); q[k].line = tok.line; q[k].at = tok.t; }
+        for (std::size_t k = 0; k < n; ++k) {
+                if (q[k].t) { sl::Token tok{ q[k].page, q[k].line, q[k].at }; out[k] = std::uint8_t(q[k].t->read(*q[k].t, tok)); }
+                else out[k] = std::uint8_t((stable ? *q[k].z : zbyte(*q[k].zf, q[k].byte)) >> q[k].shift & 3);
+        }
 }
 
 std::uint8_t pwdl(Pos const& p0)

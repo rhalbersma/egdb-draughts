@@ -3462,8 +3462,11 @@ ProbeFiles const& probe_files(Material m)
 }
 
 // the stored wdl value of slot i of material m for side stm
+inline thread_local std::uint64_t pb_reads = 0;         // table reads of this thread (for the benchmark's counts)
+
 inline std::uint8_t wdl_read(Material m, int stm, std::uint64_t i)
 {
+        ++pb_reads;
         ProbeFiles const& f = probe_files(m);
         if (f.pg[stm].fn) return std::uint8_t(f.pg[stm].fn(f.pg[stm], i));
         if (f.rh[stm]) return std::uint8_t(rpvf::lookup(f.rh[stm], i));
@@ -3542,6 +3545,7 @@ void pwdl_quiet_batch(Pos const* ps, std::size_t n, std::uint8_t* out)
         // no initialisation of the 64 entries on every call: only the first n are used
         struct Q { sl::Table const* t; std::uint8_t const* page; std::uint8_t const* line; std::uint32_t at; std::uint8_t const* z; unsigned shift; ZFile const* zf; std::uint64_t byte; };
         Q q[64];
+        pb_reads += n;
         // a pointer into the cache of decompressed blocks stays valid only if no block is ever evicted; otherwise the byte
         // is asked for in the first step and read through the cache again in the last
         static bool const stable = [] { std::uint64_t blocks = 0; for (auto const& [m, f] : g_probe) blocks += f.wdl[0].nblocks + f.wdl[1].nblocks + f.depth.nblocks; return blocks <= g_cache_bytes / ZBLOCK; }();
@@ -3611,6 +3615,49 @@ std::uint8_t pwdl(Pos const& p0)
         Material const m = material_of(p);
         std::uint64_t const i = mat_index(m).index(p);
         return wdl_read(m, p.stm, i);
+}
+
+// The same value with the stored children of a position read together. A position that is not stored is decided by
+// its children: those that are stored are read EGDB_PB_GROUP at a time (default 8) with their memory fetches
+// overlapping, and only then are the others searched. A group is read whole even when its first member already wins,
+// which is the price of the overlap. unstored: the caller already knows p0 is not stored.
+std::size_t const g_pb_group = std::getenv("EGDB_PB_GROUP") ? std::clamp<std::size_t>(std::size_t(std::atoi(std::getenv("EGDB_PB_GROUP"))), 1, 64) : 8;
+
+std::uint8_t pwdl_batched(Pos const& p0, bool unstored = false)
+{
+        ProbeDepth const depth_guard;
+        if (!probe_within_budget()) return WDL_DRAW;
+        if ((p0.m[p0.stm] | p0.k[p0.stm]).empty()) return WDL_LOSS;
+        if (!unstored && wdl_stored(p0)) return pwdl_quiet(p0);
+        auto const ml = moves(p0);
+        if (ml.empty()) return WDL_LOSS;
+        Pos group[64];
+        std::uint8_t val[64];
+        std::array<bool, 512> read{};
+        std::size_t n = 0, k = 0;
+        std::uint8_t b = WDL_LOSS;
+        auto const flush = [&] {                                // true: a child loses, so p0 is won
+                pwdl_quiet_batch(group, n, val);
+                bool win = false;
+                for (std::size_t j = 0; j < n; ++j) { std::uint8_t const v = mover_wdl(val[j]); win |= v == WDL_WIN; if (v == WDL_DRAW) b = v; }
+                n = 0;
+                return win;
+        };
+        for (auto const& mv : ml) {
+                if (k < read.size() && wdl_stored(mv.next)) { read[k] = true; group[n++] = mv.next; if (n == g_pb_group && flush()) return WDL_WIN; }
+                ++k;
+        }
+        if (n != 0 && flush()) return WDL_WIN;
+        k = 0;
+        for (auto const& mv : ml) {
+                if (k >= read.size() || !read[k]) {
+                        std::uint8_t const v = mover_wdl(pwdl_batched(mv.next, k < read.size()));
+                        if (v == WDL_WIN) return v;
+                        if (v == WDL_DRAW) b = v;
+                }
+                ++k;
+        }
+        return b;
 }
 
 std::uint16_t pvalue(Pos const& p0);
@@ -4450,6 +4497,18 @@ bool probe_bench(std::string const& dir, int n, int threads, std::uint64_t probe
                         return std::uint64_t(wdl_read(m, p.stm, i) & 1);
                 });
                 time("whole probe (pwdl)", [](Pos const& p) { return std::uint64_t(pwdl(p)); });
+                time("whole probe, stored children read together (pwdl_batched)", [](Pos const& p) { return std::uint64_t(pwdl_batched(p)); });
+                {
+                        std::vector<std::uint8_t> one(w.size());
+                        pb_reads = 0;
+                        for (std::size_t k = 0; k < w.size(); ++k) one[k] = pwdl(w[k]);
+                        std::uint64_t const reads1 = pb_reads;
+                        pb_reads = 0;
+                        std::uint64_t differ = 0;
+                        for (std::size_t k = 0; k < w.size(); ++k) differ += pwdl_batched(w[k]) != one[k];
+                        std::cout << "  table reads per whole probe: " << double(reads1) / double(w.size()) << " one at a time, " << double(pb_reads) / double(w.size())
+                                  << " with groups of " << g_pb_group << "; " << differ << " values differ" << std::endl;
+                }
                 {       // quiet as "neither side could capture" against what the files store
                         std::uint64_t q2 = 0, threat = 0, q2_not_stored = 0, stored_not_q2 = 0;
                         for (Pos const& p : w) {

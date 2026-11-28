@@ -571,14 +571,31 @@ inline void runtime_grammar(Table& T)
         if (mode == 's' && !three) { T.rule3 = T.rule2; }
 }
 
+// SL_STAGE=0..5 cuts a lookup short, to see by differences where its time goes: 0 nothing, 1 after the search in
+// index 1 (top), 2 after index 0 (pri), 3 after the block header, 4 after the line scan; 5 (default) the whole lookup.
+// The value returned by a cut lookup is not the table's
+inline int lookup_stage()
+{
+        static int const s = std::getenv("SL_STAGE") ? std::atoi(std::getenv("SL_STAGE")) : 5;
+        return s;
+}
+
 template<class L>
 int probe(Table const& T, std::uint64_t x)
 {
+        int const stage = lookup_stage();
+        if (stage < 2) {
+                if (stage == 0) return int(x & 1);
+                std::size_t const ntop = (std::size_t(T.num_pages) + TOP - 1) / TOP;
+                return int((std::upper_bound(T.top, T.top + ntop, x) - T.top) & 1);
+        }
         std::uint32_t t;
         std::uint8_t const* const page = find_page(T, x, t);
+        if (stage == 2) return int(t & 1) + int(reinterpret_cast<std::uintptr_t>(page) >> 12 & 1);
         std::size_t hdr = L::HDR_LINES;
         std::size_t const j = L::H == Header::counts16 ? line_counts16(page, t) : L::H == Header::counts24 ? line_counts24(page, t) : L::H == Header::totals32 ? line_totals32(page, t) : line_eliasfano(page, t, hdr);
         std::uint8_t const* const line = page + (hdr + j) * L::C;
+        if (stage == 3) return int(j & 1) + int(t & 1);
         if (L::W != 0 && T.scan_tags) {
                 std::uint32_t entry;
                 unsigned const s = code_in_line_tagged<L::W ? L::W : 12, L::W ? L::CODES : 42>(T.lenf.data(), line, t, entry);
@@ -586,6 +603,7 @@ int probe(Table const& T, std::uint64_t x)
                 return descend_e(T, s, t);
         }
         unsigned const s = L::W ? code_in_line<L::W ? L::W : 12, L::W ? L::CODES : 42>(T.len, line, t) : huff_in_line(T, line, t);
+        if (stage == 4) return int(s & 1) + int(t & 1);
         return T.descend(T, s, t);
 }
 

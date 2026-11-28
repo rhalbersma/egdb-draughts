@@ -613,6 +613,9 @@ int bench(char const* tbdir, std::string const& outdir, std::string const& vname
                 if (positions) { Rec const& x = recs[k]; return tb_probe_wdl_impl(x.w, x.b, x.k, x.q, x.r, x.bi, x.n, x.p, 0, x.turn); }
                 return std::uint64_t(lookup(ps[k].sub, ps[k].idx));
         };
+        std::size_t const batch = std::getenv("SL_BATCH") ? std::min<std::size_t>(64, std::size_t(std::atoi(std::getenv("SL_BATCH")))) : 0;
+        int const steps = std::getenv("SL_STEPS") ? std::atoi(std::getenv("SL_STEPS")) : 3;
+        std::atomic<std::uint64_t> batch_sum{ 0 };
         // throughput: untimed probes in each thread; latency: each probe timed, in a second pass (cold: the first pass, timed)
         std::vector<std::uint64_t> sums(static_cast<std::size_t>(threads), 0);
         std::vector<std::vector<std::uint32_t>> lat(static_cast<std::size_t>(threads));
@@ -632,6 +635,21 @@ int bench(char const* tbdir, std::string const& outdir, std::string const& vname
                                                 acc += one(lo + k);
                                                 v[k] = std::uint32_t(std::min<std::int64_t>(0xffffffff, std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - a).count()));
                                         }
+                                } else if (batch > 0 && !positions && !ref) {
+                                        // SL_BATCH=n: n lookups at a time, step by step (SL_STEPS=2: prep, then locate and read
+                                        // together; 3: prep, locate, read)
+                                        Token tok[64];
+                                        for (std::size_t k = 0; k < per; k += batch) {
+                                                std::size_t const m = std::min<std::size_t>(batch, per - k);
+                                                for (std::size_t i = 0; i < m; ++i) { Probe const& p = ps[lo + k + i]; tables[p.sub].prep(tables[p.sub], p.idx, tok[i]); }
+                                                if (steps == 3) for (std::size_t i = 0; i < m; ++i) { Probe const& p = ps[lo + k + i]; tables[p.sub].locate(tables[p.sub], tok[i]); }
+                                                for (std::size_t i = 0; i < m; ++i) {
+                                                        Probe const& p = ps[lo + k + i];
+                                                        if (steps != 3) tables[p.sub].locate(tables[p.sub], tok[i]);
+                                                        acc += std::uint64_t(tables[p.sub].read(tables[p.sub], tok[i]));
+                                                }
+                                        }
+                                        batch_sum += acc;
                                 } else
                                         for (std::size_t k = 0; k < per; ++k) acc += one(lo + k);
                                 sums[std::size_t(t)] = acc;
@@ -640,6 +658,7 @@ int bench(char const* tbdir, std::string const& outdir, std::string const& vname
                 wall = seconds_since(t0);
         };
         double mean_ns = 0, rate = 0;
+        batch_sum = 0;
         if (cold) {
                 pass(true);
                 rate = double(per) * threads / wall;
@@ -660,6 +679,7 @@ int bench(char const* tbdir, std::string const& outdir, std::string const& vname
         if (cold) mean_ns = timed_mean;
         std::uint64_t sum = 0;
         for (std::uint64_t s : sums) sum += s;
+        if (batch > 0 && !positions && !ref && !cold && batch_sum.load() != 2 * sum) std::cerr << "BATCH DIFFERS: " << batch_sum.load() << " against twice " << sum << std::endl;
         // variant,trace,kind,cache,threads,probes,probes_per_s,mean_ns,p50,p90,p99,checksum
         std::string const tname = positions ? "game" : mode.rfind("trace:", 0) == 0 ? "game" : mode;
         std::cout << vname << ',' << tname << ',' << (positions ? "position" : "index") << ',' << (cold ? "cold" : "warm") << ',' << threads << ',' << per * std::size_t(threads) << ','

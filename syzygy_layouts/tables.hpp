@@ -194,6 +194,10 @@ struct Table {
         std::uint16_t hoffset[40] = {};
         unsigned min_len = 0;
         int (*fn)(Table const&, std::uint64_t) = nullptr;
+        // the same lookup in three steps, so that a caller can overlap the memory fetches of several lookups (see Token)
+        void (*prep)(Table const&, std::uint64_t, struct Token&) = nullptr;
+        void (*locate)(Table const&, struct Token&) = nullptr;
+        int (*read)(Table const&, struct Token&) = nullptr;
         // the grammar as the descent reads it (built when the table is opened; see runtime_grammar): a word per symbol
         std::vector<std::uint64_t> rule2, rule3, rule_e;
         std::vector<std::uint32_t> lenf;                        // form f: a symbol's positions (bits 0..18), uniform (bit 19), its value (20..31)
@@ -779,6 +783,49 @@ int probe(Table const& T, std::uint64_t x)
 
 inline int probe_const(Table const& T, std::uint64_t) { return T.const_value; }
 
+// ---- a lookup in three steps. Each step ends by asking for the memory the next one reads, so a caller that has
+// several lookups to do runs step 1 for all, then step 2 for all, then step 3: the fetches overlap.
+//   prep     the index searches; asks for the block's header
+//   locate   the header's prefix sum; asks for the line
+//   read     the line scan and the descent
+struct Token { std::uint8_t const* page = nullptr; std::uint8_t const* line = nullptr; std::uint32_t t = 0; };
+
+template<class L>
+void prep_step(Table const& T, std::uint64_t x, Token& k)
+{
+        k.page = find_page(T, x, k.t);
+        for (std::size_t h = 0; h < L::HDR_LINES; ++h) _mm_prefetch(reinterpret_cast<char const*>(k.page + 64 * h), _MM_HINT_T0);
+}
+
+template<class L>
+void locate_step(Table const&, Token& k)
+{
+        std::size_t hdr = L::HDR_LINES;
+        std::size_t const j = L::H == Header::counts16 ? line_counts16(k.page, k.t) : L::H == Header::counts24 ? line_counts24(k.page, k.t) : L::H == Header::totals32 ? line_totals32(k.page, k.t) : line_eliasfano(k.page, k.t, hdr);
+        k.line = k.page + (hdr + j) * L::C;
+        _mm_prefetch(reinterpret_cast<char const*>(k.line), _MM_HINT_T0);
+}
+
+template<class L>
+int read_step(Table const& T, Token& k)
+{
+        unsigned const s = L::W ? code_in_line<L::W ? L::W : 12, L::W ? L::CODES : 42>(T.len, k.line, k.t) : huff_in_line(T, k.line, k.t);
+        return T.descend(T, s, k.t);
+}
+
+inline void prep_const(Table const&, std::uint64_t, Token&) {}
+inline void locate_const(Table const&, Token&) {}
+inline int read_const(Table const& T, Token&) { return T.const_value; }
+
+template<class L> int (*probe_fn())(Table const&, std::uint64_t);
+template<class L>
+bool bind_steps(Table& T)
+{
+        if (T.fn != probe_fn<L>()) return false;
+        T.prep = &prep_step<L>; T.locate = &locate_step<L>; T.read = &read_step<L>;
+        return true;
+}
+
 // ---- the converter
 
 struct Stats {
@@ -1024,7 +1071,7 @@ struct Parts {
 inline bool open_parts(Parts const& P, Table& T, std::string const& name, std::string* why = nullptr, bool validate = true)
 {
         auto const fail = [&](char const* m) { if (why) *why = name + ": " + m; return false; };
-        if (P.is_const) { T.is_const = true; T.const_value = P.const_value; T.fn = &probe_const; return true; }
+        if (P.is_const) { T.is_const = true; T.const_value = P.const_value; T.fn = &probe_const; T.prep = &prep_const; T.locate = &locate_const; T.read = &read_const; return true; }
         T.C = P.C; T.W = P.W; T.H = P.H; T.positions = P.positions;
         T.dat = P.dat; T.pri = P.pri; T.top = P.top;
         T.num_pages = std::uint32_t((P.n_dat + 4095) / 4096);
@@ -1049,6 +1096,8 @@ inline bool open_parts(Parts const& P, Table& T, std::string const& name, std::s
         else if (T.W == 10)
                 T.fn = T.H == Header::counts16 ? probe_fn<LC0_10>() : T.H == Header::totals32 ? probe_fn<LC1_10>() : probe_fn<LC2_10>();
         if (!T.fn) return fail("no lookup for this layout");
+        (void)(bind_steps<LB64>(T) || bind_steps<LB64_24>(T) || bind_steps<LB32>(T) || bind_steps<LB16>(T) || bind_steps<LC0>(T) || bind_steps<LC3>(T) || bind_steps<LC1>(T)
+               || bind_steps<LC2>(T) || bind_steps<LC0_10>(T) || bind_steps<LC1_10>(T) || bind_steps<LC2_10>(T));
         return true;
 }
 

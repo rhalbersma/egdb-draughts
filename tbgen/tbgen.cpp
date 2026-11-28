@@ -3533,6 +3533,30 @@ std::uint8_t pwdl_quiet(Pos const& p0)
         return wdl_read(m, p.stm, i);
 }
 
+// The same for n quiet positions at once (at most 64), in steps over all of them so that their memory fetches overlap:
+// the index of each and the search for its block, then the line within the block, then the value. With the packaged
+// files these are the three steps of syzygy_layouts; with the zstd files the block is found in the cache of
+// decompressed blocks, its byte is asked for, and read in a second step.
+void pwdl_quiet_batch(Pos const* ps, std::size_t n, std::uint8_t* out)
+{
+        struct Q { sl::Table const* t; sl::Token tok; std::uint8_t const* z; unsigned shift; };
+        Q q[64];
+        for (std::size_t k = 0; k < n; ++k) {
+                Pos const p = stored_pos(ps[k]);
+                Material const m = material_of(p);
+                ProbeFiles const& f = probe_files(m);
+                std::uint64_t const i = mat_index(m).index(p);
+                if (f.pg[p.stm].fn) { q[k].t = &f.pg[p.stm]; q[k].t->prep(*q[k].t, i, q[k].tok); }
+                else {
+                        q[k].t = nullptr; q[k].shift = unsigned(2 * (i & 3));
+                        q[k].z = zread(f.wdl[p.stm], (i >> 2) / ZBLOCK, [&](std::uint8_t const* blk) { return blk + (i >> 2) % ZBLOCK; });
+                        _mm_prefetch(reinterpret_cast<char const*>(q[k].z), _MM_HINT_T0);
+                }
+        }
+        for (std::size_t k = 0; k < n; ++k) if (q[k].t) q[k].t->locate(*q[k].t, q[k].tok);
+        for (std::size_t k = 0; k < n; ++k) out[k] = q[k].t ? std::uint8_t(q[k].t->read(*q[k].t, q[k].tok)) : std::uint8_t(*q[k].z >> q[k].shift & 3);
+}
+
 std::uint8_t pwdl(Pos const& p0)
 {
         ProbeDepth const depth_guard;
@@ -4473,6 +4497,17 @@ bool probe_bench(std::string const& dir, int n, int threads, std::uint64_t probe
                 for (Pos const& p : quiet) bad += pwdl_quiet(p) != pwdl(p);
                 std::cout << "  quiet probe (pwdl_quiet) on the " << quiet.size() << " stored positions: " << nsq << " ns per probe; " << bad
                           << " differ from pwdl (sum " << acc << ")" << std::endl;
+                // the same positions in batches: every value compared with the single probe's
+                std::vector<std::uint8_t> one(quiet.size()), got(quiet.size());
+                for (std::size_t k = 0; k < quiet.size(); ++k) one[k] = pwdl_quiet(quiet[k]);
+                for (std::size_t const b : { 1, 2, 4, 8, 16, 32 }) {
+                        auto const tb = std::chrono::steady_clock::now();
+                        for (std::size_t k = 0; k < quiet.size(); k += b) pwdl_quiet_batch(quiet.data() + k, std::min(b, quiet.size() - k), got.data() + k);
+                        double const nsb = seconds_since(tb) * 1e9 / double(std::max<std::size_t>(1, quiet.size()));
+                        std::uint64_t differ = 0;
+                        for (std::size_t k = 0; k < quiet.size(); ++k) differ += got[k] != one[k];
+                        std::cout << "  quiet probes in batches of " << b << ": " << nsb << " ns per probe; " << differ << " values differ" << std::endl;
+                }
         }
         for (int kind = 0; kind < 2; ++kind)
                 for (int pass = 0; pass < 2; ++pass) {

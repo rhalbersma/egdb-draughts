@@ -1,0 +1,254 @@
+BUILT
+ctbgen uniform zstd single: 176.475 0 differ
+ctbgen uniform zstd batch 1: 276.625 0 values differ
+ctbgen uniform zstd batch 2: 193.064 0 values differ
+ctbgen uniform zstd batch 4: 144.15 0 values differ
+ctbgen uniform zstd batch 8: 121.557 0 values differ
+ctbgen uniform zstd batch 16: 110.702 0 values differ
+ctbgen uniform zstd batch 32: 104.25 0 values differ
+ctbgen uniform pack single: 359.195 0 differ
+ctbgen uniform pack batch 1: 316.806 0 values differ
+ctbgen uniform pack batch 2: 283.612 0 values differ
+ctbgen uniform pack batch 4: 283.327 0 values differ
+ctbgen uniform pack batch 8: 343.68 0 values differ
+ctbgen uniform pack batch 16: 319.881 0 values differ
+ctbgen uniform pack batch 32: 313.244 0 values differ
+ctbgen uniform zstd4 single: 4111.08 0 differ
+ctbgen uniform zstd4 batch 1: 4331.35 0 values differ
+ctbgen uniform zstd4 batch 2: 4232.76 75 values differ
+ctbgen uniform zstd4 batch 4: 4331.23 205 values differ
+ctbgen uniform zstd4 batch 8: 4694.88 470 values differ
+ctbgen uniform zstd4 batch 16: 4096.41 961 values differ
+ctbgen uniform zstd4 batch 32: 4387.05 1909 values differ
+ctbgen walk zstd single: 119.536 0 differ
+ctbgen walk zstd batch 1: 135.892 0 values differ
+ctbgen walk zstd batch 2: 115.478 0 values differ
+ctbgen walk zstd batch 4: 99.5008 0 values differ
+ctbgen walk zstd batch 8: 94.3098 0 values differ
+ctbgen walk zstd batch 16: 91.5289 0 values differ
+ctbgen walk zstd batch 32: 91.1604 0 values differ
+ctbgen walk pack single: 163.385 0 differ
+ctbgen walk pack batch 1: 208.064 0 values differ
+ctbgen walk pack batch 2: 193.533 0 values differ
+ctbgen walk pack batch 4: 174.375 0 values differ
+ctbgen walk pack batch 8: 161.045 0 values differ
+ctbgen walk pack batch 16: 150.66 0 values differ
+ctbgen walk pack batch 32: 165.732 0 values differ
+ctbgen walk zstd4 single: 978.519 0 differ
+ctbgen walk zstd4 batch 1: 774.182 0 values differ
+ctbgen walk zstd4 batch 2: 744.574 8 values differ
+ctbgen walk zstd4 batch 4: 745.724 32 values differ
+ctbgen walk zstd4 batch 8: 756.867 94 values differ
+ctbgen walk zstd4 batch 16: 755.118 204 values differ
+ctbgen walk zstd4 batch 32: 807.986 432 values differ
+itbgen uniform zstd single: 186.045 0 differ
+itbgen uniform zstd batch 1: 268.342 0 values differ
+itbgen uniform zstd batch 2: 185.172 0 values differ
+itbgen uniform zstd batch 4: 149.621 0 values differ
+itbgen uniform zstd batch 8: 130.911 0 values differ
+itbgen uniform zstd batch 16: 112.297 0 values differ
+itbgen uniform zstd batch 32: 106.88 0 values differ
+itbgen uniform pack single: 366.973 0 differ
+itbgen uniform pack batch 1: 351.662 0 values differ
+itbgen uniform pack batch 2: 306.344 0 values differ
+itbgen uniform pack batch 4: 276.701 0 values differ
+itbgen uniform pack batch 8: 273.458 0 values differ
+itbgen uniform pack batch 16: 269.156 0 values differ
+itbgen uniform pack batch 32: 269.459 0 values differ
+itbgen uniform zstd4 single: 4738.49 0 differ
+itbgen uniform zstd4 batch 1: 6134.54 0 values differ
+itbgen uniform zstd4 batch 2: 5413.42 37 values differ
+itbgen uniform zstd4 batch 4: 4728.47 121 values differ
+itbgen uniform zstd4 batch 8: 4728.7 251 values differ
+itbgen uniform zstd4 batch 16: 4621.68 575 values differ
+itbgen uniform zstd4 batch 32: 5064.92 1206 values differ
+itbgen walk zstd single: 123.853 0 differ
+itbgen walk zstd batch 1: 178.699 0 values differ
+itbgen walk zstd batch 2: 97.8888 0 values differ
+itbgen walk zstd batch 4: 85.8229 0 values differ
+itbgen walk zstd batch 8: 73.5605 0 values differ
+itbgen walk zstd batch 16: 67.7341 0 values differ
+itbgen walk zstd batch 32: 69.2915 0 values differ
+itbgen walk pack single: 169.867 0 differ
+itbgen walk pack batch 1: 192.783 0 values differ
+itbgen walk pack batch 2: 180.902 0 values differ
+itbgen walk pack batch 4: 171.061 0 values differ
+itbgen walk pack batch 8: 160.577 0 values differ
+itbgen walk pack batch 16: 169.77 0 values differ
+itbgen walk pack batch 32: 148.304 0 values differ
+itbgen walk zstd4 single: 580.42 0 differ
+itbgen walk zstd4 batch 1: 591.618 0 values differ
+itbgen walk zstd4 batch 2: 581.422 3 values differ
+itbgen walk zstd4 batch 4: 569.268 12 values differ
+itbgen walk zstd4 batch 8: 560.119 41 values differ
+itbgen walk zstd4 batch 16: 567.815 120 values differ
+itbgen walk zstd4 batch 32: 585.296 273 values differ
+ctbgen uniform zstd single: 188.003 0 differ
+ctbgen uniform zstd batch 1: 372.815 0 values differ
+ctbgen uniform zstd batch 2: 266.666 0 values differ
+ctbgen uniform zstd batch 4: 198.43 0 values differ
+ctbgen uniform zstd batch 8: 172.315 0 values differ
+ctbgen uniform zstd batch 16: 150.093 0 values differ
+ctbgen uniform zstd batch 32: 129.251 0 values differ
+ctbgen uniform pack single: 316.139 0 differ
+ctbgen uniform pack batch 1: 337.996 0 values differ
+ctbgen uniform pack batch 2: 282.704 0 values differ
+ctbgen uniform pack batch 4: 259.687 0 values differ
+ctbgen uniform pack batch 8: 241.599 0 values differ
+ctbgen uniform pack batch 16: 246.075 0 values differ
+ctbgen uniform pack batch 32: 246.908 0 values differ
+ctbgen uniform zstd4 single: 4308.49 0 differ
+ctbgen uniform zstd4 batch 1: 4355.81 0 values differ
+ctbgen uniform zstd4 batch 2: 4652.06 75 values differ
+ctbgen uniform zstd4 batch 4: 4145.01 205 values differ
+ctbgen uniform zstd4 batch 8: 4764.13 470 values differ
+ctbgen uniform zstd4 batch 16: 4204.08 961 values differ
+ctbgen uniform zstd4 batch 32: 5095.82 1909 values differ
+ctbgen walk zstd single: 105.058 0 differ
+ctbgen walk zstd batch 1: 144.348 0 values differ
+ctbgen walk zstd batch 2: 145.577 0 values differ
+ctbgen walk zstd batch 4: 97.4983 0 values differ
+ctbgen walk zstd batch 8: 92.6657 0 values differ
+ctbgen walk zstd batch 16: 85.2804 0 values differ
+ctbgen walk zstd batch 32: 75.9921 0 values differ
+ctbgen walk pack single: 159.047 0 differ
+ctbgen walk pack batch 1: 200.402 0 values differ
+ctbgen walk pack batch 2: 212.218 0 values differ
+ctbgen walk pack batch 4: 218.275 0 values differ
+ctbgen walk pack batch 8: 213.166 0 values differ
+ctbgen walk pack batch 16: 200.468 0 values differ
+ctbgen walk pack batch 32: 198.794 0 values differ
+ctbgen walk zstd4 single: 755.417 0 differ
+ctbgen walk zstd4 batch 1: 841.711 0 values differ
+ctbgen walk zstd4 batch 2: 796.503 8 values differ
+ctbgen walk zstd4 batch 4: 837.699 32 values differ
+ctbgen walk zstd4 batch 8: 952.969 94 values differ
+ctbgen walk zstd4 batch 16: 729.392 204 values differ
+ctbgen walk zstd4 batch 32: 739.145 432 values differ
+itbgen uniform zstd single: 187.316 0 differ
+itbgen uniform zstd batch 1: 273.743 0 values differ
+itbgen uniform zstd batch 2: 186.798 0 values differ
+itbgen uniform zstd batch 4: 147.26 0 values differ
+itbgen uniform zstd batch 8: 121.797 0 values differ
+itbgen uniform zstd batch 16: 113.981 0 values differ
+itbgen uniform zstd batch 32: 107.335 0 values differ
+itbgen uniform pack single: 341.903 0 differ
+itbgen uniform pack batch 1: 358.964 0 values differ
+itbgen uniform pack batch 2: 304.15 0 values differ
+itbgen uniform pack batch 4: 269.492 0 values differ
+itbgen uniform pack batch 8: 265.248 0 values differ
+itbgen uniform pack batch 16: 261.143 0 values differ
+itbgen uniform pack batch 32: 263.853 0 values differ
+itbgen uniform zstd4 single: 4836.66 0 differ
+itbgen uniform zstd4 batch 1: 6042.01 0 values differ
+itbgen uniform zstd4 batch 2: 5511.42 37 values differ
+itbgen uniform zstd4 batch 4: 5030.89 121 values differ
+itbgen uniform zstd4 batch 8: 4623.92 251 values differ
+itbgen uniform zstd4 batch 16: 5317.74 575 values differ
+itbgen uniform zstd4 batch 32: 4852.62 1206 values differ
+itbgen walk zstd single: 87.455 0 differ
+itbgen walk zstd batch 1: 115.207 0 values differ
+itbgen walk zstd batch 2: 96.5101 0 values differ
+itbgen walk zstd batch 4: 87.392 0 values differ
+itbgen walk zstd batch 8: 93.9739 0 values differ
+itbgen walk zstd batch 16: 76.6296 0 values differ
+itbgen walk zstd batch 32: 77.7443 0 values differ
+itbgen walk pack single: 161.762 0 differ
+itbgen walk pack batch 1: 188.779 0 values differ
+itbgen walk pack batch 2: 183.816 0 values differ
+itbgen walk pack batch 4: 167.301 0 values differ
+itbgen walk pack batch 8: 158.866 0 values differ
+itbgen walk pack batch 16: 144.241 0 values differ
+itbgen walk pack batch 32: 139.279 0 values differ
+itbgen walk zstd4 single: 537.38 0 differ
+itbgen walk zstd4 batch 1: 604.286 0 values differ
+itbgen walk zstd4 batch 2: 547.51 3 values differ
+itbgen walk zstd4 batch 4: 605.791 12 values differ
+itbgen walk zstd4 batch 8: 684.567 41 values differ
+itbgen walk zstd4 batch 16: 547.897 120 values differ
+itbgen walk zstd4 batch 32: 546.766 273 values differ
+ctbgen uniform zstd single: 245.946 0 differ
+ctbgen uniform zstd batch 1: 272.908 0 values differ
+ctbgen uniform zstd batch 2: 202.532 0 values differ
+ctbgen uniform zstd batch 4: 145.847 0 values differ
+ctbgen uniform zstd batch 8: 122.816 0 values differ
+ctbgen uniform zstd batch 16: 116.679 0 values differ
+ctbgen uniform zstd batch 32: 156.308 0 values differ
+ctbgen uniform pack single: 306.801 0 differ
+ctbgen uniform pack batch 1: 358.193 0 values differ
+ctbgen uniform pack batch 2: 293.915 0 values differ
+ctbgen uniform pack batch 4: 254.385 0 values differ
+ctbgen uniform pack batch 8: 249.632 0 values differ
+ctbgen uniform pack batch 16: 247.386 0 values differ
+ctbgen uniform pack batch 32: 242.948 0 values differ
+ctbgen uniform zstd4 single: 4261.93 0 differ
+ctbgen uniform zstd4 batch 1: 4353.29 0 values differ
+ctbgen uniform zstd4 batch 2: 4806.79 75 values differ
+ctbgen uniform zstd4 batch 4: 4715.6 205 values differ
+ctbgen uniform zstd4 batch 8: 4092.81 470 values differ
+ctbgen uniform zstd4 batch 16: 4348.01 961 values differ
+ctbgen uniform zstd4 batch 32: 4125.63 1909 values differ
+ctbgen walk zstd single: 98.0569 0 differ
+ctbgen walk zstd batch 1: 131.333 0 values differ
+ctbgen walk zstd batch 2: 103.551 0 values differ
+ctbgen walk zstd batch 4: 89.4558 0 values differ
+ctbgen walk zstd batch 8: 81.8545 0 values differ
+ctbgen walk zstd batch 16: 73.7341 0 values differ
+ctbgen walk zstd batch 32: 70.2624 0 values differ
+ctbgen walk pack single: 155.384 0 differ
+ctbgen walk pack batch 1: 188.492 0 values differ
+ctbgen walk pack batch 2: 179.776 0 values differ
+ctbgen walk pack batch 4: 166.134 0 values differ
+ctbgen walk pack batch 8: 154.848 0 values differ
+ctbgen walk pack batch 16: 146.885 0 values differ
+ctbgen walk pack batch 32: 142.468 0 values differ
+ctbgen walk zstd4 single: 826.867 0 differ
+ctbgen walk zstd4 batch 1: 874.197 0 values differ
+ctbgen walk zstd4 batch 2: 934.748 8 values differ
+ctbgen walk zstd4 batch 4: 969.678 32 values differ
+ctbgen walk zstd4 batch 8: 954.034 94 values differ
+ctbgen walk zstd4 batch 16: 942.046 204 values differ
+ctbgen walk zstd4 batch 32: 936.94 432 values differ
+itbgen uniform zstd single: 183.415 0 differ
+itbgen uniform zstd batch 1: 369.214 0 values differ
+itbgen uniform zstd batch 2: 262.521 0 values differ
+itbgen uniform zstd batch 4: 195.256 0 values differ
+itbgen uniform zstd batch 8: 172.452 0 values differ
+itbgen uniform zstd batch 16: 156.419 0 values differ
+itbgen uniform zstd batch 32: 117.404 0 values differ
+itbgen uniform pack single: 340.66 0 differ
+itbgen uniform pack batch 1: 365.292 0 values differ
+itbgen uniform pack batch 2: 298.685 0 values differ
+itbgen uniform pack batch 4: 256.244 0 values differ
+itbgen uniform pack batch 8: 256.257 0 values differ
+itbgen uniform pack batch 16: 243.874 0 values differ
+itbgen uniform pack batch 32: 258.296 0 values differ
+itbgen uniform zstd4 single: 5137.22 0 differ
+itbgen uniform zstd4 batch 1: 4882.57 0 values differ
+itbgen uniform zstd4 batch 2: 4915.22 37 values differ
+itbgen uniform zstd4 batch 4: 4642.49 121 values differ
+itbgen uniform zstd4 batch 8: 4432.45 251 values differ
+itbgen uniform zstd4 batch 16: 4744.9 575 values differ
+itbgen uniform zstd4 batch 32: 4939.64 1206 values differ
+itbgen walk zstd single: 108.092 0 differ
+itbgen walk zstd batch 1: 113.661 0 values differ
+itbgen walk zstd batch 2: 95.1827 0 values differ
+itbgen walk zstd batch 4: 75.7291 0 values differ
+itbgen walk zstd batch 8: 71.5798 0 values differ
+itbgen walk zstd batch 16: 70.8344 0 values differ
+itbgen walk zstd batch 32: 69.0193 0 values differ
+itbgen walk pack single: 177.584 0 differ
+itbgen walk pack batch 1: 188.084 0 values differ
+itbgen walk pack batch 2: 167.106 0 values differ
+itbgen walk pack batch 4: 157.886 0 values differ
+itbgen walk pack batch 8: 176.941 0 values differ
+itbgen walk pack batch 16: 151.626 0 values differ
+itbgen walk pack batch 32: 139.325 0 values differ
+itbgen walk zstd4 single: 584.892 0 differ
+itbgen walk zstd4 batch 1: 572.343 0 values differ
+itbgen walk zstd4 batch 2: 542.442 3 values differ
+itbgen walk zstd4 batch 4: 514.518 12 values differ
+itbgen walk zstd4 batch 8: 548.408 41 values differ
+itbgen walk zstd4 batch 16: 531.095 120 values differ
+itbgen walk zstd4 batch 32: 529.117 273 values differ
+ALL DONE

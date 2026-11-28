@@ -198,6 +198,9 @@ struct Table {
         std::vector<std::uint64_t> rule2, rule3, rule_e;
         std::vector<std::uint32_t> lenf;                        // form f: a symbol's positions (bits 0..18), uniform (bit 19), its value (20..31)
         bool scan_tags = false;                                 // form f, lines of fixed-width codes
+        std::vector<std::uint32_t> len16p;                      // scan e: positions less one in 16 bits, two symbols per word
+        std::vector<std::uint16_t> len16;                       // scan f: positions less one
+        bool short_lengths = false;                             // no symbol covers more than 65,536 positions
         int (*descend)(Table const&, unsigned, std::uint32_t) = nullptr;
         bool is_const = false;
         int const_value = 0;
@@ -373,6 +376,170 @@ inline unsigned code_in_line_tagged(std::uint32_t const* lenf, std::uint8_t cons
                 }
                 rel -= t[7];
         }
+}
+
+// ---- the scan of a line of W-bit codes in other forms, for measurement (SL_SCAN=a|b|c|d|e|f|stats; default a, the
+// function above). All return the symbol that holds position rel and leave in rel the position within it.
+//   b   the lengths of the whole line are gathered first (the loads do not wait for one another), then searched
+//   c   as b, but only a total per group of 8 is formed, and the prefix sum only in the group that holds the position
+//   d   plain loads, one code at a time, stopping at the symbol
+//   e   as a with the lengths in 16 bits, two per word (half the table)
+//   f   as d with the lengths in 16 bits
+template<int W, std::size_t CODES>
+inline __m256i unpack8(std::uint8_t const* c, unsigned g)
+{
+        __m256i const pick = W == 12 ? _mm256_setr_epi8(0, 1, -1, -1, 1, 2, -1, -1, 3, 4, -1, -1, 4, 5, -1, -1, 0, 1, -1, -1, 1, 2, -1, -1, 3, 4, -1, -1, 4, 5, -1, -1)
+                                     : _mm256_setr_epi8(0, 1, -1, -1, 1, 2, -1, -1, 2, 3, -1, -1, 3, 4, -1, -1, 0, 1, -1, -1, 1, 2, -1, -1, 2, 3, -1, -1, 3, 4, -1, -1);
+        __m256i const shift = W == 12 ? _mm256_setr_epi32(0, 4, 0, 4, 0, 4, 0, 4) : _mm256_setr_epi32(0, 2, 4, 6, 0, 2, 4, 6);
+        std::uint8_t const* const q = c + std::size_t(W) * (g / 8);
+        __m256i const raw = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_loadu_si128(reinterpret_cast<__m128i const*>(q))),
+                                                    _mm_loadu_si128(reinterpret_cast<__m128i const*>(q + W / 2)), 1);
+        __m256i idx = _mm256_and_si256(_mm256_srlv_epi32(_mm256_shuffle_epi8(raw, pick), shift), _mm256_set1_epi32((1 << W) - 1));
+        if (g + 8 > CODES) idx = _mm256_and_si256(idx, _mm256_cmpgt_epi32(_mm256_set1_epi32(int(CODES - g)), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7)));
+        return idx;
+}
+
+inline __m256i prefix8(__m256i sum)
+{
+        sum = _mm256_add_epi32(sum, _mm256_slli_si256(sum, 4));
+        sum = _mm256_add_epi32(sum, _mm256_slli_si256(sum, 8));
+        __m128i const low_total = _mm_shuffle_epi32(_mm256_castsi256_si128(sum), 0xff);
+        return _mm256_add_epi32(sum, _mm256_inserti128_si256(_mm256_setzero_si256(), low_total, 1));
+}
+
+// the symbol of lane k of idx; rel less the positions before it within the group (t: the group's prefix sums)
+inline unsigned pick_lane(__m256i idx, __m256i sums, unsigned above, std::uint32_t& rel)
+{
+        alignas(32) std::uint32_t t[8], x[8];
+        _mm256_store_si256(reinterpret_cast<__m256i*>(t), sums);
+        _mm256_store_si256(reinterpret_cast<__m256i*>(x), idx);
+        unsigned const k = unsigned(std::countr_zero(above));
+        rel -= k ? t[k - 1] : 0;
+        return x[k];
+}
+
+template<int W, std::size_t CODES>
+inline unsigned scan_b(std::uint32_t const* len, std::uint8_t const* c, std::uint32_t& rel)
+{
+        constexpr unsigned G = unsigned((CODES + 7) / 8);
+        __m256i idx[G], got[G];
+        for (unsigned i = 0; i < G; ++i) { idx[i] = unpack8<W, CODES>(c, 8 * i); got[i] = _mm256_i32gather_epi32(reinterpret_cast<int const*>(len), idx[i], 4); }
+        for (unsigned i = 0;; ++i) {
+                __m256i const sums = prefix8(got[i]);
+                unsigned const above = unsigned(_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(sums, _mm256_set1_epi32(int(rel))))));
+                if (above != 0) return pick_lane(idx[i], sums, above, rel);
+                rel -= std::uint32_t(_mm256_extract_epi32(sums, 7));
+        }
+}
+
+template<int W, std::size_t CODES>
+inline unsigned scan_c(std::uint32_t const* len, std::uint8_t const* c, std::uint32_t& rel)
+{
+        constexpr unsigned G = unsigned((CODES + 7) / 8);
+        __m256i idx[G], got[G];
+        std::uint32_t total[G];
+        for (unsigned i = 0; i < G; ++i) {
+                idx[i] = unpack8<W, CODES>(c, 8 * i);
+                got[i] = _mm256_i32gather_epi32(reinterpret_cast<int const*>(len), idx[i], 4);
+                __m128i h = _mm_add_epi32(_mm256_castsi256_si128(got[i]), _mm256_extracti128_si256(got[i], 1));
+                h = _mm_add_epi32(h, _mm_shuffle_epi32(h, 0x4e));
+                h = _mm_add_epi32(h, _mm_shuffle_epi32(h, 0xb1));
+                total[i] = std::uint32_t(_mm_cvtsi128_si32(h));
+        }
+        unsigned i = 0;
+        while (rel >= total[i]) rel -= total[i++];
+        __m256i const sums = prefix8(got[i]);
+        unsigned const above = unsigned(_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(sums, _mm256_set1_epi32(int(rel))))));
+        return pick_lane(idx[i], sums, above, rel);
+}
+
+template<int W>
+inline unsigned code_at(std::uint8_t const* c, unsigned k)
+{
+        std::uint16_t w;
+        std::memcpy(&w, c + std::size_t(W) * k / 8, 2);
+        return unsigned(w >> (W * k % 8)) & ((1u << W) - 1);
+}
+
+template<int W, std::size_t CODES>
+inline unsigned scan_d(std::uint32_t const* len, std::uint8_t const* c, std::uint32_t& rel)
+{
+        for (unsigned k = 0;; ++k) {
+                unsigned const s = code_at<W>(c, k);
+                std::uint32_t const n = len[s];
+                if (rel < n) return s;
+                rel -= n;
+        }
+}
+
+template<int W, std::size_t CODES>
+inline unsigned scan_e(std::uint32_t const* packed, std::uint8_t const* c, std::uint32_t& rel)
+{
+        for (unsigned g = 0;; g += 8) {
+                __m256i const idx = unpack8<W, CODES>(c, g);
+                __m256i const words = _mm256_i32gather_epi32(reinterpret_cast<int const*>(packed), _mm256_srli_epi32(idx, 1), 4);
+                __m256i const shifts = _mm256_slli_epi32(_mm256_and_si256(idx, _mm256_set1_epi32(1)), 4);
+                __m256i const lens = _mm256_add_epi32(_mm256_and_si256(_mm256_srlv_epi32(words, shifts), _mm256_set1_epi32(0xffff)), _mm256_set1_epi32(1));
+                __m256i const sums = prefix8(lens);
+                unsigned const above = unsigned(_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(sums, _mm256_set1_epi32(int(rel))))));
+                if (above != 0) return pick_lane(idx, sums, above, rel);
+                rel -= std::uint32_t(_mm256_extract_epi32(sums, 7));
+        }
+}
+
+template<int W, std::size_t CODES>
+inline unsigned scan_f(std::uint16_t const* len16, std::uint8_t const* c, std::uint32_t& rel)
+{
+        for (unsigned k = 0;; ++k) {
+                unsigned const s = code_at<W>(c, k);
+                std::uint32_t const n = std::uint32_t(len16[s]) + 1;
+                if (rel < n) return s;
+                rel -= n;
+        }
+}
+
+// SL_SCAN=stats: where in its line the symbol sits
+struct ScanStats { std::atomic<std::uint64_t> at[64]{}; };
+inline ScanStats g_scan_stats;
+inline void print_scan_stats()
+{
+        std::uint64_t n = 0, sum = 0;
+        for (unsigned k = 0; k < 64; ++k) { n += g_scan_stats.at[k].load(); sum += g_scan_stats.at[k].load() * (k + 1); }
+        std::fprintf(stderr, "line scan, %llu lookups: symbols inspected on average %.2f; share by group of 8:", (unsigned long long)n, double(sum) / double(std::max<std::uint64_t>(1, n)));
+        for (unsigned g = 0; g < 48; g += 8) { std::uint64_t m = 0; for (unsigned k = g; k < g + 8; ++k) m += g_scan_stats.at[k].load(); std::fprintf(stderr, " %.1f%%", 100.0 * double(m) / double(std::max<std::uint64_t>(1, n))); }
+        std::fprintf(stderr, "; the first symbol %.1f%%\n", 100.0 * double(g_scan_stats.at[0].load()) / double(std::max<std::uint64_t>(1, n)));
+}
+
+inline char scan_mode()
+{
+        static char const m = [] {
+                char const* e = std::getenv("SL_SCAN");
+                char const c = !e ? 'a' : std::string(e) == "stats" ? 's' : e[0];
+                if (c == 's') std::atexit(&print_scan_stats);
+                return c;
+        }();
+        return m;
+}
+
+template<int W, std::size_t CODES>
+inline unsigned scan_line(Table const& T, std::uint8_t const* c, std::uint32_t& rel)
+{
+        switch (scan_mode()) {
+        case 'b': return scan_b<W, CODES>(T.len, c, rel);
+        case 'c': return scan_c<W, CODES>(T.len, c, rel);
+        case 'd': return scan_d<W, CODES>(T.len, c, rel);
+        case 'e': if (T.short_lengths) return scan_e<W, CODES>(T.len16p.data(), c, rel); break;
+        case 'f': if (T.short_lengths) return scan_f<W, CODES>(T.len16.data(), c, rel); break;
+        case 's': {
+                for (unsigned k = 0;; ++k) {
+                        unsigned const s = code_at<W>(c, k);
+                        if (rel < T.len[s]) { ++g_scan_stats.at[std::min(k, 63u)]; return s; }
+                        rel -= T.len[s];
+                }
+        }
+        default: break;
+        }
+        return code_in_line<W, CODES>(T.len, c, rel);
 }
 
 // the same for a line of Huffman codes (most significant bit first), decoded as Fathom decodes a block
@@ -566,6 +733,9 @@ inline void runtime_grammar(Table& T)
         T.scan_tags = mode == 'f' && longest < (1u << 19);
         T.lenf.assign(n, 0);
         for (unsigned s = 0; s < n && longest < (1u << 19); ++s) T.lenf[s] = g.len[s] | (tagged(s) ? 1u << 19 | std::uint32_t(uni[s]) << 20 : 0);
+        T.short_lengths = longest <= 65536;
+        T.len16.assign(n, 0); T.len16p.assign((n + 2) / 2, 0);
+        for (unsigned s = 0; s < n && T.short_lengths; ++s) { T.len16[s] = std::uint16_t(g.len[s] - 1); T.len16p[s / 2] |= std::uint32_t(g.len[s] - 1) << (16 * (s & 1)); }
         if (mode == 'e' || mode == 'f') { T.descend = &descend_e; return; }
         T.descend = mode == 's' ? (three ? &descend_stats : &descend_a) : mode == 'd' && three ? &descend_3 : mode == 'a' ? &descend_a : &descend_2;
         if (mode == 's' && !three) { T.rule3 = T.rule2; }
@@ -602,7 +772,7 @@ int probe(Table const& T, std::uint64_t x)
                 if (entry >> 19 & 1) return int(entry >> 20);
                 return descend_e(T, s, t);
         }
-        unsigned const s = L::W ? code_in_line<L::W ? L::W : 12, L::W ? L::CODES : 42>(T.len, line, t) : huff_in_line(T, line, t);
+        unsigned const s = L::W ? scan_line<L::W ? L::W : 12, L::W ? L::CODES : 42>(T, line, t) : huff_in_line(T, line, t);
         if (stage == 4) return int(s & 1) + int(t & 1);
         return T.descend(T, s, t);
 }

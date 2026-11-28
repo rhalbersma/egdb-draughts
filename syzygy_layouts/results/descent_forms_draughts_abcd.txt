@@ -1,0 +1,79 @@
+BUILT
+ctbgen uniform counts: wdl   cold: 687791 probes/s, mean 1401 ns, p50 1000, p90 2057, p99 9361, p99.9 30659, max 161968 ns; 0 blocks decompressed wdl   warm: 916118 probes/s, mean 1053 ns, p50 753, p90 1553, p99 6716, p99.9 21687, max 252922 ns; 0 blocks decompressed depth cold: 98478 probes/s, mean 10108 ns, p50 3084, p90 24247, p99 98008, p99.9 237074, max 1748057 ns; 0 blocks decompressed depth warm: 102280 probes/s, mean 9728 ns, p50 2935, p90 23255, p99 94115, p99.9 230691, max 3971714 ns; 0 blocks decompressed descent, 11117792 lookups: words read per lookup: a 7.731, b 7.731, c 1.601, d 1.474; the line's symbol is a terminal 1.61 %, a uniform symbol 57.12 %; the walk ends on a uniform symbol below it 29.13 %; rules walked (a): 0: 1.6% 1: 9.3% 2: 11.8% 3: 9.5% 4: 6.5% 5: 6.0% 6: 5.9% 7: 5.4% 8: 5.5% 9: 4.1% 10: 3.7% 11: 4.6% 12: 25.7% 13: 0.3% 14: 0.0% 15: 0.0% 16: 0.0% 17: 0.0% 18: 0.0% 19: 0.0% 20: 0.0% 21: 0.0% 22: 0.0% 23: 0.0% 
+ctbgen walk counts: wdl   cold: 1511358 probes/s, mean 612 ns, p50 461, p90 988, p99 2558, p99.9 14579, max 140699 ns; 0 blocks decompressed wdl   warm: 2033779 probes/s, mean 454 ns, p50 342, p90 715, p99 1828, p99.9 7659, max 1361019 ns; 0 blocks decompressed depth cold: 359395 probes/s, mean 2742 ns, p50 806, p90 5694, p99 30211, p99.9 96266, max 2047802 ns; 0 blocks decompressed depth warm: 339703 probes/s, mean 2901 ns, p50 861, p90 6047, p99 32010, p99.9 96304, max 6094507 ns; 0 blocks decompressed descent, 5460335 lookups: words read per lookup: a 8.003, b 8.003, c 1.543, d 1.430; the line's symbol is a terminal 1.47 %, a uniform symbol 60.97 %; the walk ends on a uniform symbol below it 27.07 %; rules walked (a): 0: 1.5% 1: 8.1% 2: 10.5% 3: 8.6% 4: 6.1% 5: 5.9% 6: 6.3% 7: 6.0% 8: 6.5% 9: 4.6% 10: 4.0% 11: 5.6% 12: 26.0% 13: 0.3% 14: 0.1% 15: 0.0% 16: 0.0% 17: 0.0% 18: 0.0% 19: 0.0% 20: 0.0% 22: 0.0% 
+itbgen uniform counts: wdl   cold: 333132 probes/s, mean 2960 ns, p50 1311, p90 4800, p99 32043, p99.9 107470, max 866650 ns; 0 blocks decompressed wdl   warm: 306260 probes/s, mean 3225 ns, p50 1433, p90 5231, p99 35055, p99.9 117060, max 651286 ns; 0 blocks decompressed depth cold: 38414 probes/s, mean 25984 ns, p50 4003, p90 53670, p99 335893, p99.9 993618, max 105249743 ns; 0 blocks decompressed depth warm: 43483 probes/s, mean 22940 ns, p50 3911, p90 49839, p99 305728, p99.9 932258, max 6422239 ns; 0 blocks decompressed descent, 28645064 lookups: words read per lookup: a 7.040, b 7.040, c 1.685, d 1.517; the line's symbol is a terminal 0.94 %, a uniform symbol 57.08 %; the walk ends on a uniform symbol below it 32.25 %; rules walked (a): 0: 0.9% 1: 5.5% 2: 9.3% 3: 10.2% 4: 9.5% 5: 13.0% 6: 9.6% 7: 9.0% 8: 9.6% 9: 7.3% 10: 4.4% 11: 2.1% 12: 9.6% 13: 0.1% 14: 0.0% 15: 0.0% 16: 0.0% 17: 0.0% 18: 0.0% 19: 0.0% 
+itbgen walk counts: wdl   cold: 1166333 probes/s, mean 815 ns, p50 462, p90 1247, p99 6153, p99.9 32420, max 1085110 ns; 0 blocks decompressed wdl   warm: 1180033 probes/s, mean 811 ns, p50 470, p90 1255, p99 5690, p99.9 35126, max 341895 ns; 0 blocks decompressed depth cold: 233094 probes/s, mean 4249 ns, p50 632, p90 6413, p99 66910, p99.9 316894, max 2948163 ns; 0 blocks decompressed depth warm: 223942 probes/s, mean 4423 ns, p50 689, p90 6783, p99 69092, p99.9 312713, max 6605254 ns; 0 blocks decompressed descent, 7210866 lookups: words read per lookup: a 7.088, b 7.088, c 1.661, d 1.498; the line's symbol is a terminal 0.91 %, a uniform symbol 58.23 %; the walk ends on a uniform symbol below it 31.64 %; rules walked (a): 0: 0.9% 1: 5.2% 2: 9.0% 3: 10.1% 4: 9.5% 5: 13.4% 6: 9.8% 7: 9.0% 8: 9.6% 9: 7.0% 10: 3.9% 11: 1.9% 12: 10.7% 13: 0.1% 14: 0.0% 15: 0.0% 16: 0.0% 
+== timing
+ctbgen uniform zstd 195.933 204.304 1172696 813 218077 4544 
+ctbgen uniform page 
+ctbgen uniform pack:a 373.97 382.442 1053828 912 104044 9563 
+ctbgen uniform pack:b 406.991 382.811 1035047 928 98204 10134 
+ctbgen uniform pack:c 313.78 303.285 1008366 954 117212 8487 
+ctbgen uniform pack:d 314.689 293.868 939740 1024 120016 8287 
+ctbgen walk zstd 155.655 106.116 2798620 316 609076 1602 
+ctbgen walk page 
+ctbgen walk pack:a 287.635 231.063 2375786 389 361546 2726 
+ctbgen walk pack:b 268.445 228.914 1842708 498 353688 2787 
+ctbgen walk pack:c 213.041 186.199 1532137 601 393331 2499 
+ctbgen walk pack:d 150.678 156.273 2417362 375 361346 2721 
+itbgen uniform zstd 217.244 182.929 360011 2736 72481 13755 
+itbgen uniform page 
+itbgen uniform pack:a 427.841 401.708 339781 2903 49701 20075 
+itbgen uniform pack:b 415.289 450.573 332130 2972 53093 18792 
+itbgen uniform pack:c 323.099 309.831 363033 2717 57759 17273 
+itbgen uniform pack:d 320.031 316.59 375855 2624 59778 16689 
+itbgen walk zstd 177.16 79.8918 1706372 552 386208 2552 
+itbgen walk page 
+itbgen walk pack:a 243.858 205.61 1330416 717 300992 3286 
+itbgen walk pack:b 218.283 204.821 1389772 686 283554 3490 
+itbgen walk pack:c 144.109 153.426 1491438 636 316319 3125 
+itbgen walk pack:d 147.047 154.405 1344915 708 329093 3003 
+ctbgen uniform zstd 213.431 186.03 1340830 710 227151 4362 
+ctbgen uniform page 
+ctbgen uniform pack:a 385.964 364.515 1104191 871 116495 8541 
+ctbgen uniform pack:b 368.145 387.642 1051233 916 111200 8950 
+ctbgen uniform pack:c 288.14 296.232 1128620 850 132250 7521 
+ctbgen uniform pack:d 281.875 354.996 924049 1041 124951 7961 
+ctbgen walk zstd 145.436 97.5762 2379484 382 716786 1360 
+ctbgen walk page 
+ctbgen walk pack:a 218.006 229.594 2455023 375 427120 2305 
+ctbgen walk pack:b 204.074 219.558 2280346 405 379017 2600 
+ctbgen walk pack:c 154.154 161.224 2655754 343 438106 2246 
+ctbgen walk pack:d 154.618 151.934 2752900 331 456444 2154 
+itbgen uniform zstd 190.045 184.295 379409 2596 71240 13993 
+itbgen uniform page 
+itbgen uniform pack:a 429.493 411.658 325125 3036 50273 19848 
+itbgen uniform pack:b 425.325 395.709 351405 2809 45962 21710 
+itbgen uniform pack:c 368.057 414.635 353909 2787 53062 18802 
+itbgen uniform pack:d 325.677 325.23 311161 3172 54093 18443 
+itbgen walk zstd 234.377 84.907 1571726 600 401815 2452 
+itbgen walk page 
+itbgen walk pack:a 249.891 259.316 1138551 839 263779 3752 
+itbgen walk pack:b 225.091 226.102 1050944 910 250979 3944 
+itbgen walk pack:c 157.679 215.418 1391002 685 277678 3563 
+itbgen walk pack:d 149.046 171.753 986655 966 307564 3214 
+ctbgen uniform zstd 184.611 182.721 1156778 824 216147 4586 
+ctbgen uniform page 
+ctbgen uniform pack:a 434.28 392.139 770632 1247 107593 9245 
+ctbgen uniform pack:b 408.66 389.065 810421 1191 108524 9171 
+ctbgen uniform pack:c 307.337 296.668 1126760 852 114164 8713 
+ctbgen uniform pack:d 312.427 297.76 1072096 896 126429 7866 
+ctbgen walk zstd 144.897 106.034 2814101 322 744904 1306 
+ctbgen walk page 
+ctbgen walk pack:a 262.118 214.37 2242495 412 345256 2852 
+ctbgen walk pack:b 208.823 230.241 2276584 406 385853 2554 
+ctbgen walk pack:c 151.767 150.449 2550329 358 402070 2447 
+ctbgen walk pack:d 140.937 142.09 2070540 441 421581 2333 
+itbgen uniform zstd 205.383 195.043 406649 2421 73711 13523 
+itbgen uniform page 
+itbgen uniform pack:a 601.682 467.872 303954 3248 50880 19609 
+itbgen uniform pack:b 426.259 433.744 333762 2958 48628 20518 
+itbgen uniform pack:c 332.442 345.774 340322 2896 50393 19798 
+itbgen uniform pack:d 313.429 347.727 349432 2823 54290 18376 
+itbgen walk zstd 197.073 86.8588 1703965 554 376347 2617 
+itbgen walk page 
+itbgen walk pack:a 220.212 229.031 1341780 710 275082 3598 
+itbgen walk pack:b 217.061 245.953 1360626 700 231792 4270 
+itbgen walk pack:c 167.903 163.089 1485677 639 314100 3146 
+itbgen walk pack:d 154.524 161.236 1469006 647 318989 3099 
+ALL DONE

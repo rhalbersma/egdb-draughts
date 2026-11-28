@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <bit>
 #include <cassert>
@@ -193,6 +194,11 @@ struct Table {
         std::uint16_t hoffset[40] = {};
         unsigned min_len = 0;
         int (*fn)(Table const&, std::uint64_t) = nullptr;
+        // the grammar as the descent reads it (built when the table is opened; see runtime_grammar): a word per symbol
+        std::vector<std::uint64_t> rule2, rule3, rule_e;
+        std::vector<std::uint32_t> lenf;                        // form f: a symbol's positions (bits 0..18), uniform (bit 19), its value (20..31)
+        bool scan_tags = false;                                 // form f, lines of fixed-width codes
+        int (*descend)(Table const&, unsigned, std::uint32_t) = nullptr;
         bool is_const = false;
         int const_value = 0;
         unsigned C = 64, W = 0;
@@ -332,6 +338,43 @@ inline unsigned code_in_line(std::uint32_t const* len, std::uint8_t const* c, st
         }
 }
 
+// form f: the same over the length array with tags; `entry` becomes the symbol's whole entry
+template<int W, std::size_t CODES>
+inline unsigned code_in_line_tagged(std::uint32_t const* lenf, std::uint8_t const* c, std::uint32_t& rel, std::uint32_t& entry)
+{
+        __m256i const pick = W == 12 ? _mm256_setr_epi8(0, 1, -1, -1, 1, 2, -1, -1, 3, 4, -1, -1, 4, 5, -1, -1, 0, 1, -1, -1, 1, 2, -1, -1, 3, 4, -1, -1, 4, 5, -1, -1)
+                                     : _mm256_setr_epi8(0, 1, -1, -1, 1, 2, -1, -1, 2, 3, -1, -1, 3, 4, -1, -1, 0, 1, -1, -1, 1, 2, -1, -1, 2, 3, -1, -1, 3, 4, -1, -1);
+        __m256i const shift = W == 12 ? _mm256_setr_epi32(0, 4, 0, 4, 0, 4, 0, 4) : _mm256_setr_epi32(0, 2, 4, 6, 0, 2, 4, 6);
+        __m256i const mask = _mm256_set1_epi32((1 << W) - 1);
+        __m256i const lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+        __m256i const positions = _mm256_set1_epi32((1 << 19) - 1);
+        for (unsigned g = 0;; g += 8) {
+                std::uint8_t const* const q = c + std::size_t(W) * (g / 8);
+                __m256i const raw = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_loadu_si128(reinterpret_cast<__m128i const*>(q))),
+                                                            _mm_loadu_si128(reinterpret_cast<__m128i const*>(q + W / 2)), 1);
+                __m256i idx = _mm256_and_si256(_mm256_srlv_epi32(_mm256_shuffle_epi8(raw, pick), shift), mask);
+                if (g + 8 > CODES) idx = _mm256_and_si256(idx, _mm256_cmpgt_epi32(_mm256_set1_epi32(int(CODES - g)), lane));
+                __m256i const got = _mm256_i32gather_epi32(reinterpret_cast<int const*>(lenf), idx, 4);
+                __m256i sum = _mm256_and_si256(got, positions);
+                sum = _mm256_add_epi32(sum, _mm256_slli_si256(sum, 4));
+                sum = _mm256_add_epi32(sum, _mm256_slli_si256(sum, 8));
+                __m128i const low_total = _mm_shuffle_epi32(_mm256_castsi256_si128(sum), 0xff);
+                sum = _mm256_add_epi32(sum, _mm256_inserti128_si256(_mm256_setzero_si256(), low_total, 1));
+                unsigned const above = unsigned(_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(sum, _mm256_set1_epi32(int(rel))))));
+                alignas(32) std::uint32_t t[8], x[8], e[8];
+                _mm256_store_si256(reinterpret_cast<__m256i*>(t), sum);
+                if (above != 0) {
+                        unsigned const k = unsigned(std::countr_zero(above));
+                        _mm256_store_si256(reinterpret_cast<__m256i*>(x), idx);
+                        _mm256_store_si256(reinterpret_cast<__m256i*>(e), got);
+                        rel -= k ? t[k - 1] : 0;
+                        entry = e[k];
+                        return x[k];
+                }
+                rel -= t[7];
+        }
+}
+
 // the same for a line of Huffman codes (most significant bit first), decoded as Fathom decodes a block
 inline unsigned huff_in_line(Table const& T, std::uint8_t const* ptr, std::uint32_t& rel)
 {
@@ -359,7 +402,22 @@ inline unsigned huff_in_line(Table const& T, std::uint8_t const* ptr, std::uint3
         }
 }
 
-inline int descend(Table const& T, unsigned s, std::uint32_t rel)
+// ---- the descent from a symbol to the value of one of its positions, in six forms (SL_DESCENT=a|b|c|d|e|f|stats;
+// default c, which has nearly all of the gain and is the simplest). The files are the same for all: the words below are made from the grammar when a table is opened.
+//   a   separate arrays: left, right, len
+//   b   one word per symbol: bit 63 a terminal (then the value in bits 0..11); else left (bits 0..11), right (12..23),
+//       the left child's positions (24..55)
+//   c   as b, and bit 63 also for a symbol that expands to one value only: the descent ends there
+//   e   as c, and the parent knows which of its children are uniform and then holds their value in place of their
+//       number, so a walk that steps into a uniform child ends without reading it. Bits 0..31 the left child's
+//       positions, 32..43 the left child or its value, 44..55 the right child or its value, 61 the right child is
+//       uniform, 62 the left child is, 63 the symbol itself is (its value in bits 0..11)
+//   f   as e, and the length array that the scan of a line gathers from also says whether a symbol is uniform and
+//       with which value: such a lookup reads no rule word at all (lines of fixed-width codes)
+//   d   as c with one child folded in: bit 62 clear: three children (0..11, 12..23, 24..35) and the positions before
+//       the second (36..47) and before the third (48..59); bit 62 set: two children and the first boundary. Only while
+//       no symbol covers more than 4,096 positions (else as c)
+inline int descend_a(Table const& T, unsigned s, std::uint32_t rel)
 {
         while (T.len[s] != 1) {
                 unsigned const a = T.left[s];
@@ -370,6 +428,149 @@ inline int descend(Table const& T, unsigned s, std::uint32_t rel)
         return T.val12[s];
 }
 
+inline int descend_2(Table const& T, unsigned s, std::uint32_t rel)        // b and c: the words differ, not the walk
+{
+        std::uint64_t const* const rule = T.rule2.data();
+        for (;;) {
+                std::uint64_t const e = rule[s];
+                if (e >> 63) return int(e & 0xfff);
+                std::uint32_t const n = std::uint32_t(e >> 24);
+                if (rel < n) s = unsigned(e & 0xfff);
+                else { rel -= n; s = unsigned(e >> 12 & 0xfff); }
+        }
+}
+
+inline int descend_3(Table const& T, unsigned s, std::uint32_t rel)
+{
+        std::uint64_t const* const rule = T.rule3.data();
+        for (;;) {
+                std::uint64_t const e = rule[s];
+                if (e >> 63) return int(e & 0xfff);
+                std::uint32_t const b1 = std::uint32_t(e >> 36 & 0xfff), b2 = std::uint32_t(e >> 48 & 0xfff);
+                if (rel < b1) s = unsigned(e & 0xfff);
+                else if ((e >> 62 & 1) || rel < b2) { rel -= b1; s = unsigned(e >> 12 & 0xfff); }
+                else { rel -= b2; s = unsigned(e >> 24 & 0xfff); }
+        }
+}
+
+inline int descend_e(Table const& T, unsigned s, std::uint32_t rel)
+{
+        std::uint64_t const* const rule = T.rule_e.data();
+        for (;;) {
+                std::uint64_t const e = rule[s];
+                if (e >> 63) return int(e & 0xfff);
+                std::uint32_t const n = std::uint32_t(e);
+                if (rel < n) {
+                        if (e >> 62 & 1) return int(e >> 32 & 0xfff);
+                        s = unsigned(e >> 32 & 0xfff);
+                } else {
+                        if (e >> 61 & 1) return int(e >> 44 & 0xfff);
+                        rel -= n; s = unsigned(e >> 44 & 0xfff);
+                }
+        }
+}
+
+// counts for SL_DESCENT=stats: per probe, the words each form reads, and where a uniform symbol ends the walk
+struct DescentStats { std::atomic<std::uint64_t> probes{ 0 }, loads_a{ 0 }, loads_b{ 0 }, loads_c{ 0 }, loads_d{ 0 }, loads_e{ 0 }, loads_f{ 0 }, top_uniform{ 0 }, top_terminal{ 0 }, uniform_below{ 0 }, depth[40]{}; };
+inline DescentStats g_descent_stats;
+
+inline int descend_stats(Table const& T, unsigned s0, std::uint32_t rel0)
+{
+        DescentStats& d = g_descent_stats;
+        ++d.probes;
+        unsigned s = s0; std::uint32_t rel = rel0; unsigned depth = 0;
+        while (T.len[s] != 1) { unsigned const a = T.left[s]; if (rel < T.len[a]) s = a; else { rel -= T.len[a]; s = T.right[s]; } ++depth; }
+        d.loads_a += depth + 1; d.loads_b += depth + 1; ++d.depth[std::min(depth, 39u)];
+        int const value = T.val12[s];
+        // c: words read until a tagged one
+        s = s0; rel = rel0; unsigned n = 1;
+        for (std::uint64_t e; !((e = T.rule2[s]) >> 63); ++n) { std::uint32_t const m = std::uint32_t(e >> 24); if (rel < m) s = unsigned(e & 0xfff); else { rel -= m; s = unsigned(e >> 12 & 0xfff); } }
+        d.loads_c += n;
+        if (T.len[s0] == 1) ++d.top_terminal; else if (n == 1) ++d.top_uniform; else if (T.len[s] != 1) ++d.uniform_below;
+        s = s0; rel = rel0; n = 1;
+        for (std::uint64_t e; !((e = T.rule3[s]) >> 63); ++n) {
+                std::uint32_t const b1 = std::uint32_t(e >> 36 & 0xfff), b2 = std::uint32_t(e >> 48 & 0xfff);
+                if (rel < b1) s = unsigned(e & 0xfff); else if ((e >> 62 & 1) || rel < b2) { rel -= b1; s = unsigned(e >> 12 & 0xfff); } else { rel -= b2; s = unsigned(e >> 24 & 0xfff); }
+        }
+        d.loads_d += n;
+        s = s0; rel = rel0; n = 0;
+        for (;;) {
+                std::uint64_t const e = T.rule_e[s];
+                ++n;
+                if (e >> 63) break;
+                std::uint32_t const m = std::uint32_t(e);
+                if (rel < m) { if (e >> 62 & 1) break; s = unsigned(e >> 32 & 0xfff); } else { if (e >> 61 & 1) break; rel -= m; s = unsigned(e >> 44 & 0xfff); }
+        }
+        d.loads_e += n;
+        d.loads_f += (T.rule_e[s0] >> 63) ? 0 : n;
+        return value;
+}
+
+inline void print_descent_stats()
+{
+        DescentStats const& d = g_descent_stats;
+        double const p = double(std::max<std::uint64_t>(1, d.probes.load()));
+        std::fprintf(stderr, "descent, %llu lookups: words read per lookup: a %.3f, b %.3f, c %.3f, d %.3f, e %.3f, f %.3f; the line's symbol is a terminal %.2f %%, a uniform symbol %.2f %%; the walk ends on a uniform symbol below it %.2f %%; rules walked (a):",
+                     (unsigned long long)d.probes.load(), double(d.loads_a.load()) / p, double(d.loads_b.load()) / p, double(d.loads_c.load()) / p, double(d.loads_d.load()) / p, double(d.loads_e.load()) / p, double(d.loads_f.load()) / p,
+                     100.0 * double(d.top_terminal.load()) / p, 100.0 * double(d.top_uniform.load()) / p, 100.0 * double(d.uniform_below.load()) / p);
+        for (int k = 0; k < 40; ++k) if (d.depth[k].load()) std::fprintf(stderr, " %d: %.1f%%", k, 100.0 * double(d.depth[k].load()) / p);
+        std::fprintf(stderr, "\n");
+}
+
+inline char descent_mode()
+{
+        static char const m = [] { char const* e = std::getenv("SL_DESCENT"); return !e ? 'c' : std::string(e) == "stats" ? 's' : e[0]; }();
+        return m;
+}
+
+// the words of forms b, c and d from the grammar
+inline void runtime_grammar(Table& T)
+{
+        Grammar const& g = T.g;
+        unsigned const n = g.nsym;
+        char const mode = descent_mode();
+        if (mode == 's') { static bool const once = (std::atexit(&print_descent_stats), true); (void)once; }
+        bool const tag_uniform = mode != 'b';
+        constexpr std::uint16_t MIXED = 0xffff;
+        std::vector<std::uint16_t> uni(n, MIXED);               // the one value a symbol expands to
+        std::uint32_t longest = 1;
+        // children have smaller numbers or not: resolve by length (a child is shorter than its parent)
+        std::vector<unsigned> order(n);
+        for (unsigned s = 0; s < n; ++s) { order[s] = s; longest = std::max(longest, g.len[s]); }
+        std::sort(order.begin(), order.end(), [&](unsigned a, unsigned b) { return g.len[a] < g.len[b]; });
+        for (unsigned s : order) uni[s] = g.len[s] == 1 ? g.val12[s] : uni[g.left[s]] == uni[g.right[s]] ? uni[g.left[s]] : MIXED;
+        auto const tagged = [&](unsigned s) { return g.len[s] == 1 || (tag_uniform && uni[s] != MIXED); };
+        std::uint64_t const TAG = std::uint64_t(1) << 63, TWO = std::uint64_t(1) << 62;
+        T.rule2.assign(n, 0);
+        for (unsigned s = 0; s < n; ++s)
+                T.rule2[s] = tagged(s) ? TAG | uni[s] : std::uint64_t(g.left[s]) | std::uint64_t(g.right[s]) << 12 | std::uint64_t(g.len[g.left[s]]) << 24;
+        bool const three = longest <= 4096;
+        T.rule3.assign(n, 0);
+        for (unsigned s = 0; s < n && three; ++s) {
+                if (tagged(s)) { T.rule3[s] = TAG | uni[s]; continue; }
+                unsigned const l = g.left[s], rr = g.right[s];
+                bool const fl = !tagged(l), fr = !tagged(rr);
+                if (!fl && !fr) { T.rule3[s] = TWO | l | std::uint64_t(rr) << 12 | std::uint64_t(g.len[l]) << 36; continue; }
+                if (fl && (!fr || g.len[l] >= g.len[rr]))        // the left child's children, then the right child
+                        T.rule3[s] = std::uint64_t(g.left[l]) | std::uint64_t(g.right[l]) << 12 | std::uint64_t(rr) << 24 | std::uint64_t(g.len[g.left[l]]) << 36 | std::uint64_t(g.len[l]) << 48;
+                else                                            // the left child, then the right child's children
+                        T.rule3[s] = std::uint64_t(l) | std::uint64_t(g.left[rr]) << 12 | std::uint64_t(g.right[rr]) << 24 | std::uint64_t(g.len[l]) << 36 | std::uint64_t(g.len[l] + g.len[g.left[rr]]) << 48;
+        }
+        T.rule_e.assign(n, 0);
+        for (unsigned s = 0; s < n; ++s) {
+                if (tagged(s)) { T.rule_e[s] = TAG | uni[s]; continue; }
+                unsigned const l = g.left[s], rr = g.right[s];
+                T.rule_e[s] = std::uint64_t(g.len[l]) | std::uint64_t(tagged(l) ? uni[l] : l) << 32 | std::uint64_t(tagged(rr) ? uni[rr] : rr) << 44
+                            | std::uint64_t(tagged(l)) << 62 | std::uint64_t(tagged(rr)) << 61;
+        }
+        T.scan_tags = mode == 'f' && longest < (1u << 19);
+        T.lenf.assign(n, 0);
+        for (unsigned s = 0; s < n && longest < (1u << 19); ++s) T.lenf[s] = g.len[s] | (tagged(s) ? 1u << 19 | std::uint32_t(uni[s]) << 20 : 0);
+        if (mode == 'e' || mode == 'f') { T.descend = &descend_e; return; }
+        T.descend = mode == 's' ? (three ? &descend_stats : &descend_a) : mode == 'd' && three ? &descend_3 : mode == 'a' ? &descend_a : &descend_2;
+        if (mode == 's' && !three) { T.rule3 = T.rule2; }
+}
+
 template<class L>
 int probe(Table const& T, std::uint64_t x)
 {
@@ -378,8 +579,14 @@ int probe(Table const& T, std::uint64_t x)
         std::size_t hdr = L::HDR_LINES;
         std::size_t const j = L::H == Header::counts16 ? line_counts16(page, t) : L::H == Header::counts24 ? line_counts24(page, t) : L::H == Header::totals32 ? line_totals32(page, t) : line_eliasfano(page, t, hdr);
         std::uint8_t const* const line = page + (hdr + j) * L::C;
+        if (L::W != 0 && T.scan_tags) {
+                std::uint32_t entry;
+                unsigned const s = code_in_line_tagged<L::W ? L::W : 12, L::W ? L::CODES : 42>(T.lenf.data(), line, t, entry);
+                if (entry >> 19 & 1) return int(entry >> 20);
+                return descend_e(T, s, t);
+        }
         unsigned const s = L::W ? code_in_line<L::W ? L::W : 12, L::W ? L::CODES : 42>(T.len, line, t) : huff_in_line(T, line, t);
-        return descend(T, s, t);
+        return T.descend(T, s, t);
 }
 
 inline int probe_const(Table const& T, std::uint64_t) { return T.const_value; }
@@ -643,6 +850,7 @@ inline bool open_parts(Parts const& P, Table& T, std::string const& name, std::s
         if (P.n_gra != 4 + 3 * std::size_t(nsym)) return fail("grammar size");
         T.g = grammar_from_sympat(P.gra + 4, nsym);
         T.len = T.g.len.data(); T.left = T.g.left.data(); T.right = T.g.right.data(); T.val = T.g.val.data(); T.val12 = T.g.val12.data();
+        runtime_grammar(T);
         if (T.W == 0) {
                 std::uint8_t const* const huf = P.huf;
                 T.min_len = huf[0];

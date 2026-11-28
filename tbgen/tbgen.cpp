@@ -3398,7 +3398,7 @@ std::string const g_rp_huff = g_wdl_rp && std::string(std::getenv("EGDB_WDL_RP")
 // depth in Huffman codes (.pgh.*); =page12, =pageh: both in the one coding
 // =pack: the packaged file of the material (written by `tbgen pgpack`): one file with wdl for both sides and the depth
 std::string pack_path(std::string const& dir, Material m);
-std::string const g_rp_page = g_wdl_rp && std::string(std::getenv("EGDB_WDL_RP")).starts_with("page") ? std::string(std::getenv("EGDB_WDL_RP")) : "";
+std::string const g_rp_page = g_wdl_rp && (std::string(std::getenv("EGDB_WDL_RP")).starts_with("page") || std::string(std::getenv("EGDB_WDL_RP")) == "pack") ? std::string(std::getenv("EGDB_WDL_RP")) : "";
 bool const g_rp_flat = g_wdl_rp && (g_rp_wide || std::string(std::getenv("EGDB_WDL_RP")) == "flat");
 std::map<Material, ProbeFiles> g_probe;                 // opened before any parallel use, then only read
 
@@ -3409,7 +3409,7 @@ void open_probe(std::string const& dir, std::vector<Material> const& ms)
         for (Material const m : ms) {
                 std::uint64_t const size = mat_index(m).size;
                 if (g_rp_page == "pack") {
-                        if (!std::filesystem::exists(pack_path(dir, m))) continue;
+                        if (!std::filesystem::exists(pack_path(dir, m))) { std::cerr << "no packaged file for " << m.name() << std::endl; std::exit(1); }
                         ProbeFiles& f = g_probe[m];
                         std::string why;
                         if (!sl::open_package(pack_path(dir, m), f.pack, &why)) { std::cerr << why << std::endl; std::exit(1); }

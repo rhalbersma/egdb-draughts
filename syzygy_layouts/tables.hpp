@@ -152,6 +152,48 @@ inline void write_file(std::string const& path, void const* p, std::size_t n)
 
 // a file mapped read-only, followed by one page of zeros (a line is read in pieces that may run past its end)
 // random: no read-ahead, as Fathom asks for its files (a fault reads the one page)
+// SL_ARENA=4k or 2m: files are not mapped but copied into one region of anonymous memory, on 4 KiB pages or (asked
+// for with MADV_HUGEPAGE) on 2 MiB pages. SL_ARENA_DAT=1: only the data files, the indexes and grammars stay mapped.
+// Files are opened by one thread. arena_report() says how much of the region the kernel did put on 2 MiB pages.
+struct Arena { std::uint8_t* base = nullptr; std::size_t used = 0, span = 0; int mode = 0; bool dat_only = false; };
+inline Arena& arena()
+{
+        static Arena A = [] {
+                Arena a;
+                char const* const e = std::getenv("SL_ARENA");
+                if (!e) return a;
+                a.mode = std::string(e) == "2m" ? 2 : 1;
+                a.dat_only = std::getenv("SL_ARENA_DAT") != nullptr;
+                constexpr std::size_t HUGE = std::size_t(1) << 21;
+                a.span = std::size_t(std::getenv("SL_ARENA_GB") ? std::atoi(std::getenv("SL_ARENA_GB")) : 8) << 30;
+                void* const m = ::mmap(nullptr, a.span + HUGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+                if (m == MAP_FAILED) { std::fprintf(stderr, "arena: mmap failed\n"); std::exit(1); }
+                a.base = xstd::align_up(static_cast<std::uint8_t*>(m), HUGE);
+                if (::madvise(a.base, a.span, a.mode == 2 ? MADV_HUGEPAGE : MADV_NOHUGEPAGE) != 0) { std::fprintf(stderr, "arena: madvise failed\n"); std::exit(1); }
+                return a;
+        }();
+        return A;
+}
+
+inline void arena_report()
+{
+        Arena const& A = arena();
+        if (!A.mode) return;
+        std::FILE* const f = std::fopen("/proc/self/smaps", "r");
+        if (!f) return;
+        char line[512];
+        unsigned long long lo, hi, huge = 0, rss = 0, v;
+        bool in = false;
+        while (std::fgets(line, sizeof line, f)) {
+                if (std::sscanf(line, "%llx-%llx ", &lo, &hi) == 2 && std::strchr(line, '-') < std::strchr(line, ' ')) in = lo >= reinterpret_cast<std::uintptr_t>(A.base) && hi <= reinterpret_cast<std::uintptr_t>(A.base) + A.span;
+                else if (in && std::sscanf(line, "AnonHugePages: %llu kB", &v) == 1) huge += v;
+                else if (in && std::sscanf(line, "Rss: %llu kB", &v) == 1) rss += v;
+        }
+        std::fclose(f);
+        std::fprintf(stderr, "arena %s%s: %.1f MiB used, %.1f MiB resident, %.1f MiB on 2 MiB pages\n", A.mode == 2 ? "2m" : "4k", A.dat_only ? " (data only)" : "",
+                     double(A.used) / 1048576.0, double(rss) / 1024.0, double(huge) / 1024.0);
+}
+
 inline std::uint8_t const* map_file(std::string const& path, std::size_t& size, bool random = false)
 {
         int const fd = ::open(path.c_str(), O_RDONLY);
@@ -159,6 +201,19 @@ inline std::uint8_t const* map_file(std::string const& path, std::size_t& size, 
         struct stat st;
         ::fstat(fd, &st);
         size = std::size_t(st.st_size);
+        if (Arena& A = arena(); A.mode && (random || !A.dat_only)) {
+                std::size_t const need = xstd::align_up(size, 4096) + 4096;
+                if (A.used + need > A.span) { std::fprintf(stderr, "arena: full (SL_ARENA_GB)\n"); std::exit(1); }
+                std::uint8_t* const p = A.base + A.used;
+                A.used += need;
+                for (std::size_t done = 0; done < size; ) {
+                        ssize_t const r = ::pread(fd, p + done, size - done, off_t(done));
+                        if (r <= 0) { std::fprintf(stderr, "cannot read %s\n", path.c_str()); std::exit(1); }
+                        done += std::size_t(r);
+                }
+                ::close(fd);
+                return p;
+        }
         std::size_t const span = xstd::align_up(size, 4096) + 4096;
         void* const m = ::mmap(nullptr, span, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (m == MAP_FAILED) { std::fprintf(stderr, "mmap failed\n"); std::exit(1); }

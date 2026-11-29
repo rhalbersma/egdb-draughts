@@ -677,6 +677,7 @@ int bench(char const* tbdir, std::string const& outdir, std::string const& vname
         for (std::uint32_t x : all) timed_mean += x;
         timed_mean /= double(all.size());
         if (cold) mean_ns = timed_mean;
+        arena_report();
         std::uint64_t sum = 0;
         for (std::uint64_t s : sums) sum += s;
         if (batch > 0 && !positions && !ref && !cold && batch_sum.load() != 2 * sum) std::cerr << "BATCH DIFFERS: " << batch_sum.load() << " against twice " << sum << std::endl;

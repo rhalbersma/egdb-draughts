@@ -1,0 +1,31 @@
+file of 126045 pages; RLIMIT_MEMLOCK soft 8388608, hard 8388608; vm.max_map_count 65530; uid 0; regions at start 41
+pin scattered single pages, resident           n   9258  p50     3.26  p95     6.01  p99     8.90  p99.9    44.48 us  (1 pages each; 257883 pages/s; 0 failed; regions now 18557)
+   unpin the same                              n   9258  p50     2.11  p95     4.59  p99     6.88  p99.9    25.94 us  (regions now 41)
+pin scattered single pages, absent             n   9200  p50     3.15  p95     5.64  p99     9.38  p99.9   145.34 us  (1 pages each; 239946 pages/s; 0 failed; regions now 18441)
+   unpin the same                              n   9200  p50     2.00  p95     4.22  p99     5.85  p99.9    19.48 us  (regions now 41)
+pin runs of 16 pages (64 KiB), resident        n   1545  p50     4.61  p95     8.81  p99    13.43  p99.9    44.72 us  (16 pages each; 3019432 pages/s; 0 failed; regions now 3131)
+   unpin the same                              n   1545  p50     1.72  p95     4.47  p99     5.93  p99.9    20.63 us  (regions now 41)
+pin runs of 16 pages (64 KiB), absent          n   1569  p50     4.30  p95     7.55  p99    17.60  p99.9   786.72 us  (16 pages each; 2251407 pages/s; 0 failed; regions now 3179)
+   unpin the same                              n   1569  p50     1.55  p95     3.49  p99     4.74  p99.9    15.11 us  (regions now 41)
+pin runs of 512 pages (2 MiB), resident        n     70  p50    54.87  p95    73.84  p99   101.55  p99.9   101.55 us  (512 pages each; 8936889 pages/s; 0 failed; regions now 181)
+   unpin the same                              n     70  p50     3.91  p95     8.03  p99    21.03  p99.9    21.03 us  (regions now 41)
+pin runs of 512 pages (2 MiB), absent          n     67  p50    40.80  p95    70.99  p99 10778.45  p99.9 10778.45 us  (512 pages each; 2487971 pages/s; 0 failed; regions now 174)
+   unpin the same                              n     67  p50     4.08  p95     9.35  p99    91.04  p99.9    91.04 us  (regions now 41)
+round 0: 9242 single pages pinned -> 18524 regions; all unpinned -> 41 regions
+round 1: 9202 single pages pinned -> 18445 regions; all unpinned -> 41 regions
+round 2: 9242 single pages pinned -> 18525 regions; all unpinned -> 41 regions
+scattered single pages pinned at once before a failure: 32745 of 38820 tried (Cannot allocate memory); regions 65531
+after unpinning the whole mapping in one call: regions 41
+== inside a 128 MB memory limit
+file of 126045 pages; RLIMIT_MEMLOCK soft 8388608, hard 8388608; vm.max_map_count 65530; uid 0; regions at start 41
+pin scattered single pages, resident           n   1961  p50    43.04  p95    55.34  p99    85.17  p99.9   225.25 us  (1 pages each; 27827 pages/s; 0 failed; regions now 3963)
+   unpin the same                              n   1961  p50     2.06  p95     4.58  p99     6.71  p99.9    28.99 us  (regions now 41)
+pin scattered single pages, absent             n   1956  p50    42.69  p95    74.22  p99   148.87  p99.9   256.28 us  (1 pages each; 25429 pages/s; 0 failed; regions now 3953)
+   unpin the same                              n   1956  p50     1.91  p95     4.42  p99     6.87  p99.9    51.52 us  (regions now 41)
+pin runs of 16 pages (64 KiB), resident        n    193  p50   687.58  p95   824.79  p99  1022.50  p99.9  1094.05 us  (16 pages each; 28675 pages/s; 0 failed; regions now 427)
+   unpin the same                              n    193  p50     3.90  p95     7.88  p99    10.76  p99.9    20.45 us  (regions now 41)
+pin runs of 16 pages (64 KiB), absent          n    198  p50   669.41  p95   812.86  p99  1080.93  p99.9  1198.67 us  (16 pages each; 30227 pages/s; 0 failed; regions now 437)
+   unpin the same                              n    198  p50     5.39  p95    10.78  p99    22.75  p99.9    23.70 us  (regions now 41)
+round 0: 1955 single pages pinned -> 3951 regions; all unpinned -> 41 regions
+round 1: 1966 single pages pinned -> 3973 regions; all unpinned -> 41 regions
+round 2: 1969 single pages pinned -> 3979 regions; all unpinned -> 41 regions

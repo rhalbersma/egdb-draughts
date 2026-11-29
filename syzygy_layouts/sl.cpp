@@ -576,8 +576,9 @@ int hook(void* ext, std::uint64_t idx) { Table const& T = *static_cast<Table con
 // Every data block is copied once more into a second region of slots; a lookup finds its block's number (its place
 // in the first region), asks the directory for the slot and decodes there.
 //   SL_DIR=dense          a u32 slot per block number; the slots in random order
-//   SL_DIR=w1 .. w16      set-associative: a set of that many u64 tags, the slot is implied by set and way. Twice as
+//   SL_DIR=w1 .. w16      set-associative: a set of that many u32 tags, the slot is implied by set and way. Twice as
 //                         many slots as blocks; a block whose set is full is not placed and is read in the first region
+//   SL_DIR_HASH=mul|mod|mix  the set of a block number: multiplicative (default), modulo, or a mixing hash
 //   SL_DIR_SPREAD=k       the directory's entries k times as far apart, to give it the footprint of a larger store
 //   SL_DIR_STAGES=4       the directory's line is asked for in a step of its own (default 3: read in the first step)
 //   SL_CACHESIM=1         no timing: the block sequence replayed against caches smaller than the set
@@ -597,6 +598,7 @@ template<class T> T* huge_alloc(std::size_t bytes)
 
 struct Directory {
         int ways = -1;                                          // -1: none, 0: dense
+        char hash = 'u';                                        // m(u)l, m(o)d, m(i)x
         std::size_t spread = 1, sets = 0, stride = 0, bytes = 0;
         std::uint8_t const* direct = nullptr;
         std::uint8_t* slots = nullptr;
@@ -605,27 +607,29 @@ struct Directory {
         std::uint32_t* dense = nullptr;
         std::uint64_t blocks = 0, placed = 0;
 
-        std::uint64_t const* set_at(std::size_t set) const { return reinterpret_cast<std::uint64_t const*>(tags + set * stride); }
+        std::size_t set_of(std::uint64_t id) const { return hash == 'u' ? mulhi(id * 0x9E3779B97F4A7C15ULL, sets) : hash == 'o' ? id % sets : mulhi(mix64(id), sets); }
+        std::uint32_t const* set_at(std::size_t set) const { return reinterpret_cast<std::uint32_t const*>(tags + set * stride); }
         void ask(std::uint64_t id) const
         {
                 if (ways == 0) { _mm_prefetch(reinterpret_cast<char const*>(dense + id * spread), _MM_HINT_T0); return; }
-                char const* const t = reinterpret_cast<char const*>(set_at(mulhi(mix64(id), sets)));
-                _mm_prefetch(t, _MM_HINT_T0);
-                if (ways > 8) _mm_prefetch(t + 64, _MM_HINT_T0);
+                _mm_prefetch(reinterpret_cast<char const*>(set_at(set_of(id))), _MM_HINT_T0);
         }
         std::uint8_t const* resolve(std::uint64_t id) const
         {
                 if (ways == 0) return slots + std::size_t(dense[id * spread]) * 4096;
-                std::size_t const set = mulhi(mix64(id), sets);
-                std::uint64_t const* const t = set_at(set);
-                std::uint64_t const tag = id + 1;
+                std::size_t const set = set_of(id);
+                std::uint32_t const* const t = set_at(set);
+                std::uint32_t const tag = std::uint32_t(id) + 1;
                 int w = -1;
-                if (ways >= 4) {
-                        __m256i const q = _mm256_set1_epi64x(static_cast<long long>(tag));
-                        for (int v = 0; v < ways; v += 4) {
-                                int const m = _mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(q, _mm256_load_si256(reinterpret_cast<__m256i const*>(t + v)))));
+                if (ways >= 8) {
+                        __m256i const q = _mm256_set1_epi32(static_cast<int>(tag));
+                        for (int v = 0; v < ways; v += 8) {
+                                int const m = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(q, _mm256_load_si256(reinterpret_cast<__m256i const*>(t + v)))));
                                 if (m) { w = v + __builtin_ctz(unsigned(m)); break; }
                         }
+                } else if (ways == 4) {
+                        int const m = _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(_mm_set1_epi32(static_cast<int>(tag)), _mm_load_si128(reinterpret_cast<__m128i const*>(t)))));
+                        if (m) w = __builtin_ctz(unsigned(m));
                 } else
                         for (int v = 0; v < ways; ++v) if (t[v] == tag) { w = v; break; }
                 return w < 0 ? direct + id * 4096 : slots + (set * std::size_t(ways) + std::size_t(w)) * 4096;
@@ -641,6 +645,7 @@ Directory make_directory(std::vector<Table> const& tables)
         Arena const& A = arena();
         if (A.mode != 2) { std::cerr << "SL_DIR needs SL_ARENA=2m" << std::endl; std::exit(1); }
         D.ways = std::string(e) == "dense" ? 0 : std::atoi(e + 1);
+        if (char const* h = std::getenv("SL_DIR_HASH")) D.hash = h[1];
         D.spread = std::getenv("SL_DIR_SPREAD") ? std::size_t(std::atoi(std::getenv("SL_DIR_SPREAD"))) : 1;
         D.direct = A.base;
         std::vector<std::uint64_t> ids;
@@ -659,17 +664,17 @@ Directory make_directory(std::vector<Table> const& tables)
                 D.placed = D.blocks;
         } else {
                 D.sets = slots / std::size_t(D.ways);
-                D.stride = std::size_t(D.ways) * 8 * D.spread;
+                D.stride = std::size_t(D.ways) * 4 * D.spread;
                 D.bytes = D.sets * D.stride;
                 D.tags = huge_alloc<std::uint8_t>(D.bytes);
                 for (std::uint64_t id : ids) {
-                        std::size_t const set = mulhi(mix64(id), D.sets);
-                        std::uint64_t* const t = const_cast<std::uint64_t*>(D.set_at(set));
+                        std::size_t const set = D.set_of(id);
+                        std::uint32_t* const t = const_cast<std::uint32_t*>(D.set_at(set));
                         for (int w = 0; w < D.ways; ++w)
-                                if (t[w] == 0) { t[w] = id + 1; std::memcpy(D.slots + (set * std::size_t(D.ways) + std::size_t(w)) * 4096, D.direct + id * 4096, 4096); ++D.placed; break; }
+                                if (t[w] == 0) { t[w] = std::uint32_t(id) + 1; std::memcpy(D.slots + (set * std::size_t(D.ways) + std::size_t(w)) * 4096, D.direct + id * 4096, 4096); ++D.placed; break; }
                 }
         }
-        std::cerr << "directory " << e << " spread " << D.spread << ": " << D.blocks << " blocks, " << D.placed << " placed, " << slots << " slots, directory " << double(D.bytes) / 1048576.0 << " MiB" << std::endl;
+        std::cerr << "directory " << e << " hash " << D.hash << " spread " << D.spread << ": " << D.blocks << " blocks, " << D.placed << " placed, " << slots << " slots, directory " << double(D.bytes) / 1048576.0 << " MiB" << std::endl;
         return D;
 }
 
@@ -712,6 +717,51 @@ void cachesim(std::vector<std::uint64_t> const& seq, std::string const& tname)
                                         st[hit] = k + 1;
                                 }
                                 std::cout << tname << ",1/" << frac << ',' << cap << ',' << hash << ',' << ways << ',' << double(miss) / double(seq.size() - seq.size() / 2) << std::endl;
+                        }
+        }
+        // which block of a full set gives way (set by block number modulo sets), and what a hit has to write for it:
+        //   lru      the least recently used; every hit writes
+        //   fifo     the oldest; a hit writes nothing
+        //   random   any; nothing
+        //   clock    a bit per block, set by a hit; the hand passes over blocks with the bit, clearing it. A hit writes
+        //            only if the bit is not set
+        //   clock/8  as clock, but only one hit in eight looks at the bit
+        std::cout << "# trace,capacity_share,capacity_blocks,policy,ways,miss_share,writes_per_hit" << std::endl;
+        for (std::size_t frac : { 2, 4, 8, 16, 64 }) {
+                std::size_t const cap = (distinct / frac) & ~std::size_t(15);
+                for (char const* policy : { "lru", "fifo", "random", "clock", "clock/8" })
+                        for (std::size_t ways : { 1, 2, 4, 8, 16 }) {
+                                std::size_t const sets = cap / ways;
+                                std::vector<std::uint64_t> tag(cap, 0), stamp(cap, 0);
+                                std::vector<std::uint8_t> bit(cap, 0), hand(sets, 0);
+                                std::mt19937_64 rng(3);
+                                std::uint64_t miss = 0, hits = 0, writes = 0;
+                                bool const lru = policy[0] == 'l', fifo = policy[0] == 'f', random = policy[0] == 'r', sampled = policy[5] == '/';
+                                for (std::size_t k = 0; k < seq.size(); ++k) {
+                                        std::uint64_t const id = seq[k];
+                                        std::size_t const set = id % sets;
+                                        std::uint64_t* const t = &tag[set * ways];
+                                        std::uint64_t* const st = &stamp[set * ways];
+                                        std::uint8_t* const bt = &bit[set * ways];
+                                        std::size_t hit = ways, old = 0;
+                                        for (std::size_t w = 0; w < ways; ++w) { if (t[w] == id + 1) hit = w; if (st[w] < st[old]) old = w; }
+                                        bool const counted = k >= seq.size() / 2;
+                                        if (hit < ways) {
+                                                hits += counted;
+                                                if (lru) { st[hit] = k + 1; writes += counted; }
+                                                else if (!fifo && !random && (!sampled || (rng() & 7) == 0) && !bt[hit]) { bt[hit] = 1; writes += counted; }
+                                                continue;
+                                        }
+                                        miss += counted;
+                                        std::size_t v = old;                            // lru, fifo: the smallest stamp (an empty way first)
+                                        if (random) { v = ways; for (std::size_t w = 0; w < ways; ++w) if (t[w] == 0) { v = w; break; } if (v == ways) v = rng() % ways; }
+                                        else if (!lru && !fifo) {
+                                                while (bt[hand[set]]) { bt[hand[set]] = 0; hand[set] = std::uint8_t((hand[set] + 1) % ways); }
+                                                v = hand[set]; hand[set] = std::uint8_t((hand[set] + 1) % ways);
+                                        }
+                                        t[v] = id + 1; st[v] = k + 1; bt[v] = 0;
+                                }
+                                std::cout << tname << ",1/" << frac << ',' << cap << ',' << policy << ',' << ways << ',' << double(miss) / double(seq.size() - seq.size() / 2) << ',' << (hits ? double(writes) / double(hits) : 0.0) << std::endl;
                         }
         }
 }

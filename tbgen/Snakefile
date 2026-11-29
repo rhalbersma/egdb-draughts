@@ -24,9 +24,9 @@
 # by tempi, then by configuration); granularity=material|tempi|configuration sets one for the run. The decompressed
 # inputs take at most the cache allowance (EGDB_CACHE_MB, default 256).
 #
-# usage (from the root of the repo):
-#   snakemake -s tbgen/Snakefile --cores 10 --config engine=build/itbgen dir=data/itbgen pieces=12 metric=dtm rounds=cell8
-#   snakemake -s tbgen/Snakefile --cores 10 --config engine=build/ctbgen dir=data/ctbgen pieces=12 metric=dtm rounds=cell8
+# usage (from the root of the repo; pieces=6v6: at most 6 pieces a side, pieces=12: every material of up to 12 pieces):
+#   snakemake -s tbgen/Snakefile --cores 10 --config engine=build/itbgen dir=data/itbgen pieces=6v6 metric=dtm
+#   snakemake -s tbgen/Snakefile --cores 10 --config engine=build/ctbgen dir=data/ctbgen pieces=6v6 metric=dtm
 # metric: wdl, dtz, dtc or dtm (wdl: wdl files only, no probe conversion). bits=8|4|3|2 and primary=wdl as for
 # `tbgen build` (the generic engine, the default; rounds=cell8|scan|frontier|rtb name an older loop).
 # policy=share (default): memory first, then cores. Every build claims its memory need; Snakemake runs as many side by
@@ -50,7 +50,11 @@
 
 ENGINE = config.get('engine', 'build/itbgen')
 BASE = config.get('dir', 'data/itbgen')
-N = int(config.get('pieces', 6))
+# pieces=12: every material of at most 12 pieces; pieces=6v6: at most 6 pieces against at most 6 (a game that starts
+# with 6 men a side never leaves it). The engine's lists (plan, checkall) take the same word
+PIECES = str(config.get('pieces', 6))
+SIDES = sorted(map(int, PIECES.split('v')), reverse=True) if 'v' in PIECES else None
+N = sum(SIDES) if SIDES else int(PIECES)
 METRIC = config.get('metric', 'dtm')
 D = BASE                                   # depth files in <dir>/<metric>/..., wdl files in <dir>/wdl/... (shared)
 POLICY = config.get('policy', 'share')  # share: threads by the share of the memory budget (see sched)
@@ -82,10 +86,21 @@ SUF = '.z' if STORE == 'compressed' else ''
 _board = subprocess.run([ENGINE, 'board'], capture_output=True, text=True, check=True).stdout.split()
 BOARD = _board[0]
 MIRROR = 'mirror=none' not in _board
-# at most side_max pieces per side (default: a side's men in the start position, 6 on 6x6): a side never gains pieces,
-# so materials with more cannot arise in a game
-SIDE_MAX = int(config.get('side_max', next((int(x[4:]) for x in _board if x.startswith('men=')), N)))
-os.environ['EGDB_SIDE_MAX'] = str(SIDE_MAX)       # the engine's own lists (plan, pgpack, the checks) take the same limit
+
+
+def in_run(m):
+    wm, wk, bm, bk = m
+    return not SIDES or (max(wm + wk, bm + bk) <= SIDES[0] and min(wm + wk, bm + bk) <= SIDES[1])
+
+
+# a material that is its own colour mirror is built and stored for White to move only (the engine's one_sided)
+def one_sided(m):
+    wm, wk, bm, bk = m
+    return MIRROR and wm == bm and wk == bk and 'EGDB_TWO_SIDED' not in os.environ and os.environ.get('EGDB_DUAL_INDEX', '0') == '0'
+
+
+def stms(m):
+    return ('wtm',) if one_sided(m) else ('wtm', 'btm')
 
 
 def stored(m):
@@ -101,7 +116,7 @@ def canonical(m):
 MATERIALS = [(wm, wk, bm, bk)
              for wm in range(N + 1) for wk in range(N + 1 - wm) for bm in range(N + 1 - wm - wk)
              for bk in range(N + 1 - wm - wk - bm)
-             if 0 < wm + wk <= SIDE_MAX and 0 < bm + bk <= SIDE_MAX and stored((wm, wk, bm, bk))]
+             if 0 < wm + wk and 0 < bm + bk and in_run((wm, wk, bm, bk)) and stored((wm, wk, bm, bk))]
 
 
 def name(m):                                                           # (wm, wk, bm, bk) -> wp-bp-wm-bm
@@ -143,18 +158,19 @@ def files(m):
     # by-product, unless they exist from another metric (then it compares), but no rule needs them as its inputs
     # by-product, unless they exist from another metric (then it compares), but no rule needs them as its inputs. A wdl
     # file that exists when the workflow starts is no output at all: Snakemake would delete it before the job runs
+    tm = stms(parse(m))
     if WDL:
-        return [f'{D}/wdl/{sub(m)}-wdl-{s}{SUF}' for s in ('wtm', 'btm')]
-    out = [f'{D}/{METRIC}/{sub(m)}-{METRIC}-{s}{SUF}' for s in ('wtm', 'btm')]
+        return [f'{D}/wdl/{sub(m)}-wdl-{s}{SUF}' for s in tm]
+    out = [f'{D}/{METRIC}/{sub(m)}-{METRIC}-{s}{SUF}' for s in tm]
     if METRIC != 'dtm':
-        out += [f for f in (f'{D}/wdl/{sub(m)}-wdl-{s}{SUF}' for s in ('wtm', 'btm')) if not os.path.exists(f)]
+        out += [f for f in (f'{D}/wdl/{sub(m)}-wdl-{s}{SUF}' for s in tm) if not os.path.exists(f)]
     return out
 
 
 def inputs(m):
     # dtm: the depth files of the materials it leads into (self-contained); dtc, dtz: their wdl files
     sub_dir, kind = (METRIC, 'dtm') if METRIC == 'dtm' else ('wdl', 'wdl')
-    return [f'{D}/{sub_dir}/{sub(name(d))}-{kind}-{s}{SUF}' for d in deps(m) for s in ('wtm', 'btm')]
+    return [f'{D}/{sub_dir}/{sub(name(d))}-{kind}-{s}{SUF}' for d in deps(m) for s in stms(d)]
 
 
 # the plan (src/snakemake_plan.py): memory budget, per-job claims from the engine's estimates, critical-path priorities
@@ -168,7 +184,7 @@ MEM = memory_budget_mb(workflow, config)
 # the budget (the values do not depend on the grouping; finer groups are slower: more exits, more groups); if none
 # fits, the finest, and check_budget reports it
 def _plan(g):
-    return {k: v for k, v in load_plan([ENGINE, 'plan', str(N), METRIC, g] + ENGINE_OPTS.split() + (['old'] if ROUNDS else [])).items()
+    return {k: v for k, v in load_plan([ENGINE, 'plan', PIECES, METRIC, g] + ENGINE_OPTS.split() + (['old'] if ROUNDS else [])).items()
             if k in {name(m) for m in MATERIALS}}
 
 if GRANULARITY == 'auto':
@@ -262,7 +278,7 @@ def reuses_dtz(m):
     wm, wk, bm, bk = m
     if METRIC != 'dtc' or wm or bm:
         return False
-    need = [f'{D}/dtz/{sub(name(m))}-dtz-{s}{SUF}' for s in ('wtm', 'btm')] + [f'{D}/wdl/{sub(name(m))}-wdl-{s}{SUF}' for s in ('wtm', 'btm')]
+    need = [f'{D}/dtz/{sub(name(m))}-dtz-{s}{SUF}' for s in stms(m)] + [f'{D}/wdl/{sub(name(m))}-wdl-{s}{SUF}' for s in stms(m)]
     return all(os.path.exists(f) for f in need)
 
 
@@ -271,12 +287,11 @@ for _m in MATERIALS:
     if reuses_dtz(_m):
         rule:
             name: f'reuse_dtz_{_n}'
-            input: [f'{D}/dtz/{sub(_n)}-dtz-{s}{SUF}' for s in ('wtm', 'btm')]
+            input: [f'{D}/dtz/{sub(_n)}-dtz-{s}{SUF}' for s in stms(_m)]
             output: outputs(_n)
             log: f'{D}/{METRIC}/{sub(_n)}-{METRIC}.log'
             priority: PRIO[_n]
-            shell: 'for i in 0 1; do set -- {input}; s=$1; [ $i = 1 ] && s=$2; set -- {output}; t=$1; [ $i = 1 ] && t=$2; '
-                   'ln -f "$s" "$t" 2>/dev/null || cp "$s" "$t"; done; '
+            shell: 'a=({input}); b=({output}); for i in "${{!a[@]}}"; do ln -f "${{a[$i]}}" "${{b[$i]}}" 2>/dev/null || cp "${{a[$i]}}" "${{b[$i]}}"; done; '
                    'echo "kings-only: dtc = dtz, linked from {input}" > {log}'
         continue
     rule:
@@ -329,4 +344,4 @@ rule check:
     output: f'{D}/{METRIC}/check-{N}.{METRIC}.ok'
     log: f'{D}/{METRIC}/check-{N}.{METRIC}.log'
     threads: THREADS
-    shell: '{ENGINE} checkall {D} {N} {METRIC} {threads} > {log} 2>&1 && touch {output}'
+    shell: '{ENGINE} checkall {D} {PIECES} {METRIC} {threads} > {log} 2>&1 && touch {output}'

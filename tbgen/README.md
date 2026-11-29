@@ -32,6 +32,16 @@ of its subdivisions `6x6/np/wp-bp/` (np: the number of pieces), e.g. `6x6/06/04-
 | `wm-bm-wdl-wtm` | two bits per position (0 draw, 1 loss, 2 win), White to move |
 | `wm-bm-wdl-btm` | two bits per position, Black to move |
 
+A material that is its own colour mirror (the same men and the same kings on both sides, e.g. `06-06-03-03`) has the
+White-to-move files only: with Black to move a position is its mirror image with White to move, and every reader
+mirrors it first. Its build uses one table for both sides (dtm, the material solved whole). `EGDB_TWO_SIDED` in the
+environment keeps both sides, as earlier stores have them.
+
+**The pieces of a run.** `12` names every material of at most 12 pieces, `6v6` every material of at most 6 pieces
+against at most 6: `tbgen plan 6v6 dtm`, `pieces=6v6` for the Snakefile. A game that starts with 6 men a side never
+leaves 6v6: 378 materials and 63,836,439,921 positions, against 833 materials for `12`. `plan` lists the jobs with
+their positions and memory, how many materials each reads and is read by, and what stays on disk at the peak.
+
 Shown for dtm; dtc and dtz alike (`dtc-wtm`, ...). These are **full results** (win, draw and loss), where
 `thompson86` stores **half results** (`dmW`, `dmL`, `isW`, `isL`). The `wdl` files carry no metric: they are
 the same for all three, so the files of each metric go into a directory of their own, `<dir>/<metric>`.

@@ -1,0 +1,22 @@
+# tools/epochtest.cpp: g++ -O2, and -O1 -fsanitize=thread; 4 virtual cores
+ok: 3 readers, 60 s: 24869736 blocks read and checked, 0 WRONG; 2157074552 misses (2136469357 requests dropped), 17067082 admissions in 858690 batches, 226667256 waits for a reader, 1002275 wake-ups, 62431 naps within a batch
+exit 0
+ok: 8 readers, 60 s: 35049829 blocks read and checked, 0 WRONG; 5851192134 misses (5846583694 requests dropped), 2894500 admissions in 71881 batches, 265136917 waits for a reader, 2704989 wake-ups, 168254 naps within a batch
+exit 0
+ok: 16 readers, 60 s: 25018615 blocks read and checked, 0 WRONG; 10956776462 misses (10951806342 requests dropped), 2135872 admissions in 38702 batches, 223910347 waits for a reader, 5047706 wake-ups, 314046 naps within a batch
+exit 0
+nograce: 3 readers, 20 s: 8931996 blocks read and checked, 6943 WRONG; 668406925 misses (627035283 requests dropped), 34916922 admissions in 2073999 batches, 0 waits for a reader, 310852 wake-ups, 19497 naps within a batch
+exit 1
+weakwake: 3 readers, 60 s: 24732563 blocks read and checked, 0 WRONG; 2147324954 misses (2127664747 requests dropped), 16285325 admissions in 819698 batches, 221010292 waits for a reader, 997810 wake-ups, 62136 naps within a batch
+exit 0
+weakwake: 8 readers, 60 s: 34462630 blocks read and checked, 0 WRONG; 5745488789 misses (5740807429 requests dropped), 2945808 admissions in 73822 batches, 261527165 waits for a reader, 2655924 wake-ups, 165192 naps within a batch
+exit 0
+== thread sanitizer, ok
+ok: 3 readers, 60 s: 3472618 blocks read and checked, 0 WRONG; 267769649 misses (262783353 requests dropped), 4125293 admissions in 207635 batches, 38828597 waits for a reader, 124937 wake-ups, 7627 naps within a batch
+exit 0; reports: 0
+== thread sanitizer, nograce
+nograce: 3 readers, 10 s: 19449 blocks read and checked, 0 WRONG; 2003230 misses (1998998 requests dropped), 968 admissions in 49 batches, 0 waits for a reader, 931 wake-ups, 48 naps within a batch
+exit 66; reports: 1
+== thread sanitizer, weakwake
+weakwake: 3 readers, 60 s: 3627115 blocks read and checked, 0 WRONG; 279894043 misses (274784155 requests dropped), 4229470 admissions in 212785 batches, 39976436 waits for a reader, 130483 wake-ups, 7990 naps within a batch
+exit 0; reports: 0

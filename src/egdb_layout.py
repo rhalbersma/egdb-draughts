@@ -37,9 +37,13 @@ builds of rungs 0-2 do not depend on it (every position enters one frontier once
 positions), but rtbgen's scans, Chinook's sweeps and the streams of rung 3 cost a full pass per level, so for those the
 estimate gives a range, from the levels of the calibration build to what the byte holds.
 
-With --cores, the groups are refined further (the group limit halved, below the RAM limit) until a list schedule on
-that many cores reaches the target utilization: memory sets the coarsest layout, parallelism how much finer to go
-(Gilbert 2009 subdivided for parallelism, not memory). A group's time is its positions (--rate turns it into days).
+With --cores, the groups are scheduled as tbgen/Snakefile runs them (policy=share): memory alone decides how a
+material is cut (whole if it fits the RAM), never the cores. Each job claims its memory; a job that claims the fraction
+f of the RAM gets f of the cores as threads, and a job on the critical path gets all of them; jobs run side by side as
+far as the cores and the RAM allow, the longest remaining chain first. A job's time is its work over the speedup of its
+threads (--serial: the fraction of a build that does not run in parallel, measured; --smt-gain: what a second thread
+on a core adds). --plan takes the materials, their positions and their memory from the engine's own plan
+(`<engine> plan 6v6 dtm`) instead of the board model.
 
 Positions are legal placements per side to move (men of different colours on different squares, kings on the empty
 squares), the disjoint index; --cost gives the RAM per position of a group (both sides to move in RAM):
@@ -62,6 +66,7 @@ from collections import defaultdict
 
 C = math.comb
 BOARDS = {'6x6': (6, 3), '8x8': (8, 4), '10x10': (10, 5)}       # rows, playable squares per row
+SERIAL_TBGEN = 0.0                                              # tbgen's serial fraction (measured: see BUILDERS)
 COSTS = {'gilbert2005': 0.25, 'wdl': 0.5, 'bit': 0.25, 'byte': 2 * (1 + 4 / 8), 'thompson86': 11 / 8 + 24 + 2, 'tbgen': 9 * 2 / 8 + 24 + 4}
 
 
@@ -72,7 +77,7 @@ COSTS = {'gilbert2005': 0.25, 'wdl': 0.5, 'bit': 0.25, 'byte': 2 * (1 + 4 / 8), 
 # (--calibration, `<engine> bench n`) gives their cost per position
 BUILDERS = {
     'thompson86': dict(cost=COSTS['thompson86'], depth=1, outcome=1 / 8, us=0.35, two_sided=False, movegen=0.35 / 0.284),
-    'tbgen': dict(cost=COSTS['tbgen'], depth=1, outcome=2 / 8, us=0.68, two_sided=True, movegen=0.68 / 0.284),
+    'tbgen': dict(cost=COSTS['tbgen'], depth=1, outcome=2 / 8, us=0.68, two_sided=True, movegen=0.68 / 0.284, serial=SERIAL_TBGEN),
     'wdl': dict(cost=COSTS['wdl'], depth=0, outcome=2 / 8, us=0.52, two_sided=True, movegen=0.52 / 0.284),
 }
 REF_GHZ = 2.1
@@ -314,48 +319,100 @@ def layout(board, m, max_pos, kings_symmetry, ram_pos=None):
     return gran, groups, largest, unfit
 
 
-def simulate(plan, ms, inside, cores, canon=lambda m: m, weight=lambda m: 1.0):
-    """list scheduling of the groups on `cores` workers, a group's time its positions: (makespan, total work, critical
-    path). A material's first layer waits for every material it leads into, each layer for the one before; the groups
-    of one layer are independent. Ready groups go by the longest remaining path (critical path first)."""
+def speedup(t, serial):
+    """Amdahl: t threads on a build of which the fraction `serial` does not run in parallel"""
+    return t / (1 + serial * (t - 1))
+
+
+def simulate(plan, ms, inside, cores, canon=lambda m: m, weight=lambda m: 1.0, ram=None, cost=0.0, serial=0.0,
+             physical=None, smt_gain=0.25, crit=0.9, claim=None, extra=None, drain=False):
+    """the run as tbgen/Snakefile schedules it (policy=share): (makespan, total work, critical path, busy share of the
+    cores). A material's first stage waits for every material it leads into, each stage for the one before; the groups
+    of a stage are independent. A group's work is its positions times weight(m) (seconds on one thread); it claims its
+    memory, claim(m, positions) (default: positions x cost, at most `ram`), and gets threads in proportion to that share
+    of the RAM, all cores if it lies on the critical path (a chain of at least `crit` of the longest, and at least
+    1 / (100 cores) of the work). Ready groups start, longest remaining chain first, while threads and RAM last.
+    extra(m): work after the material's last stage (its conversion), as a job of its own with the same threads.
+    physical: the physical cores when `cores` counts hardware threads; a thread beyond them adds smt_gain of a core.
+    Snakemake starts lower-priority jobs whenever the first one does not fit (its scheduler maximizes the summed priority
+    of the jobs it starts), so a job that waits for all cores can wait long; drain: start nothing behind a waiting job
+    of the critical path (what a scheduler that reserves the cores for it would do)."""
     import heapq
     users = defaultdict(list)
     deps = {m: {canon(s) for s in successors(m)} & inside - {m} for m in ms}
     for m in ms:
         for s in deps[m]:
             users[s].append(m)
-    stages = {m: [sorted((g * weight(m) for g in plan[m][1][t]), reverse=True) for t in sorted(plan[m][1])] for m in ms}
+    extra = extra or (lambda m: 0.0)
+    stages = {m: [[(g, g * weight(m)) for g in sorted(plan[m][1][t], reverse=True)] for t in sorted(plan[m][1])]
+              + ([[(0, extra(m))]] if extra(m) > 0 else []) for m in ms}
 
     @functools.lru_cache(maxsize=None)
-    def tail(m):                                                # the longest path from the end of m
+    def tail(m):                                                # the longest chain of work after m
         return max((head(u, 0) for u in users[m]), default=0)
 
     @functools.lru_cache(maxsize=None)
-    def head(m, k):                                             # the longest path from the start of stage k of m
-        return sum(st[0] for st in stages[m][k:]) + tail(m)
+    def head(m, k):                                             # the longest chain from the start of stage k of m
+        return sum(st[0][1] for st in stages[m][k:]) + tail(m)
 
-    for m in sorted(ms, key=lambda m: -sum(m)):                 # fill the caches from the top, no deep recursion
+    @functools.lru_cache(maxsize=None)
+    def before(m):
+        return sum(st[0][1] for st in stages[m]) + max((before(d) for d in deps[m]), default=0)
+
+    for m in sorted(ms, key=lambda m: sum(m)):                  # fill the caches from the bottom, no deep recursion
+        before(m)
+    for m in sorted(ms, key=lambda m: -sum(m)):
         head(m, 0)
+    work = sum(w for m in ms for st in stages[m] for _, w in st)
+    longest = max(head(m, 0) for m in ms)
+    critical = {m for m in ms if before(m) + tail(m) >= crit * longest
+                and sum(w for st in stages[m] for _, w in st) >= work / (100 * cores)}
+    budget = ram or float('inf')
+    claim = claim or (lambda m, g: min(g * cost, budget) if ram else 0.0)
+    phys = physical or cores
+    rate = (phys + smt_gain * (cores - phys)) / cores if cores > phys else 1.0     # one hardware thread's share of a core
+
+    def threads(m, g):
+        if m in critical or not ram:
+            return cores
+        return max(1, min(cores, int(cores * claim(m, g) // budget)))
+
     pending = {m: len(deps[m]) for m in ms}
     left = {}
-    ready, running, now, n = [], [], 0, 0
+    ready, running, now, n = [], [], 0.0, 0
+    free_t, free_m, busy = cores, budget, 0.0
 
     def release(m, k):
         nonlocal n
         left[(m, k)] = len(stages[m][k])
-        for size in stages[m][k]:
+        for g, w in stages[m][k]:
             n += 1
-            heapq.heappush(ready, (-head(m, k), n, size, m, k))
+            heapq.heappush(ready, (-head(m, k), n, g, w, m, k))
 
     for m in ms:
         if pending[m] == 0:
             release(m, 0)
     while ready or running:
-        while ready and len(running) < cores:
-            _, _, size, m, k = heapq.heappop(ready)
-            heapq.heappush(running, (now + size, n, m, k))
-            n += 1
-        now, _, m, k = heapq.heappop(running)
+        waiting = []
+        while ready:                                            # every ready group that fits, in order of priority
+            item = heapq.heappop(ready)
+            _, _, g, w, m, k = item
+            t, c = threads(m, g), (claim(m, g) if k < len(plan[m][1]) else 0.0)
+            if drain and waiting and waiting[0][4] in critical:
+                waiting.append(item)
+                continue
+            if t <= free_t and c <= free_m:
+                free_t -= t; free_m -= c
+                d = w / (speedup(t, serial) * rate)
+                busy += d * t
+                n += 1
+                heapq.heappush(running, (now + d, n, m, k, t, c))
+            else:
+                waiting.append(item)
+        for item in waiting:
+            heapq.heappush(ready, item)
+        now, _, m, k, t, c = heapq.heappop(running)
+        free_t += t; free_m += c
         left[(m, k)] -= 1
         if left[(m, k)] == 0:
             if k + 1 < len(stages[m]):
@@ -365,14 +422,13 @@ def simulate(plan, ms, inside, cores, canon=lambda m: m, weight=lambda m: 1.0):
                     pending[u] -= 1
                     if pending[u] == 0:
                         release(u, 0)
-    work = sum(sum(sum(v) for v in stages[m]) for m in ms)
-    return now, work, max(head(m, 0) for m in ms)
+    return now, work, longest, busy / (cores * now) if now else 0.0
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('--board', choices=BOARDS, default='8x8')
-    ap.add_argument('--pieces', type=int, default=10)
+    ap.add_argument('--pieces', default='10', help='at most this many pieces, or WvB: at most W against at most B (6v6)')
     ap.add_argument('--split', help='only these splits of pieces per side, e.g. 5-5 or 4-4,5-3,3-5 (the others count as built)')
     ap.add_argument('--exact', action='store_true', help='only materials of exactly --pieces pieces (the others count as built)')
     ap.add_argument('--max-per-side', type=int, help='only materials with at most this many pieces per side (Gilbert\'s '
@@ -408,11 +464,25 @@ def main():
                     help='divide kings-only materials by this: 4 (both diagonals and the half turn, the default), '
                          '2 (one diagonal, as Gilbert 2005), 1 (none)')
     ap.add_argument('--materials', action='store_true', help='one line per material')
-    ap.add_argument('--cores', type=int, help='refine the groups below the RAM limit until this many cores are kept busy')
-    ap.add_argument('--target', type=float, default=0.9, help='with --cores: the utilization to reach (default 0.9)')
+    ap.add_argument('--cores', type=int, help='the threads the run may use (Snakemake\'s --cores): jobs side by side and '
+                    'threads inside a job, as tbgen/Snakefile shares them (policy=share)')
+    ap.add_argument('--physical-cores', type=int, help='with --cores counting hardware threads: the physical cores')
+    ap.add_argument('--smt-gain', type=float, default=0.25, help='what a second hardware thread on a core adds, as a share '
+                    'of a core (default 0.25, an assumption)')
+    ap.add_argument('--serial', type=float, help='the fraction of a build that does not run in parallel (default: the '
+                    'builder\'s, measured)')
+    ap.add_argument('--plan', help='the engine\'s plan (`<engine> plan 6v6 dtm > plan.tsv`): its materials, their positions '
+                    'as built and their memory (rung 0) instead of the board model')
     ap.add_argument('--rate', type=float, help='positions per second per core, to turn the schedule into time '
                                              '(Gilbert 2009: 197529)')
     a = ap.parse_args()
+    if 'v' in a.pieces:                                         # WvB: at most W against at most B
+        w_, b_side = sorted(map(int, a.pieces.split('v')), reverse=True)
+        a.pieces, a.max_per_side = w_ + b_side, max(a.max_per_side or 0, w_) or w_
+        if w_ != b_side:
+            ap.error('--pieces WvB with W != B: not yet (use --split)')
+    else:
+        a.pieces = int(a.pieces)
     given = {k for k, v in vars(a).items() if v is not None}
     machine = load_machine(a.machine) if a.machine else {}
     for k in ('cores', 'ghz', 'disk', 'disk_kind', 'disk_mbps', 'tbw', 'us'):
@@ -448,30 +518,32 @@ def main():
     max_pos = int(a.ram / cost)
     inside = set(ms)
 
+    # a material that is its own colour mirror is built for one side to move by a two-sided builder (tbgen)
+    one_sided = (lambda m: bool(b_ and b_['two_sided']) and m[0] == m[2] and m[1] == m[3])
+    sides = lambda m: 1 if one_sided(m) else 2
+    engine = {}
+    if a.plan:                                                  # the engine's plan: name -> positions as built, rung 0 MB
+        with open(a.plan) as f:
+            for line in f:
+                if line[:1].isdigit():
+                    x = line.split('\t')
+                    engine[x[0]] = (int(x[2]), int(x[5]))
+        missing = [name(m) for m in ms if name(m) not in engine]
+        if missing:
+            ap.error(f'--plan lacks {len(missing)} materials of the selection, e.g. {missing[:3]}')
+        ms = [m for m in ms if name(m) in engine]
+        inside = set(ms)
     plan = {m: layout(board, m, max_pos, a.kings_symmetry) for m in ms}
-    refine = []
-    if a.cores:                                                 # finer groups until the cores are busy
-        cap = min(max_pos, max(p_[2] for p_ in plan.values()))  # halving above the largest group splits nothing
-        groups_n = None
-        while True:
-            span_, work, path = simulate(plan, ms, inside, a.cores, canon)
-            groups_n = sum(len(v) for p_ in plan.values() for v in p_[1].values())
-            refine.append((cap, groups_n, span_, work / (a.cores * span_), path))
-            # stop at the target, at a million groups, or when nothing more splits. Not when utilization stays flat:
-            # a chain of whole materials can hold the critical path until the limit drops below their size, and then
-            # refining pays again. More RAM only raises the limit a group may have, so it never makes the build slower
-            if work / (a.cores * span_) >= a.target or cap < 2 or groups_n > 1_000_000:
-                break
-            new = None
-            while cap >= 2:                                     # halve until the layout changes
-                cap //= 2
-                new = {m: layout(board, m, cap, a.kings_symmetry, max_pos) for m in ms}
-                if sum(len(v) for p_ in new.values() for v in p_[1].values()) != groups_n:
-                    break
-            if new is None or sum(len(v) for p_ in new.values() for v in p_[1].values()) == groups_n:
-                break                                           # nothing splits any more
-            plan = new
     positions = {m: sum(n * board.kings(m) for n in board.cells[(m[0], m[2])].values()) for m in ms}
+    if engine:                                                  # whole materials, at the engine's sizes (positions per side)
+        plan = {m: ('material', {0: [engine[name(m)][0] // sides(m)]}, engine[name(m)][0] // sides(m), 0) for m in ms}
+    serial = a.serial if a.serial is not None else (b_ or {}).get('serial', 0.0)
+    claim = ((lambda m, g: min(engine[name(m)][1] * 2**20, a.ram)) if engine else None)
+    refine = []
+    if a.cores:
+        span_, work, path, busy = simulate(plan, ms, inside, a.cores, canon, lambda m: sides(m), a.ram, cost, serial,
+                                           a.physical_cores, a.smt_gain, claim=claim)
+        refine.append((span_, work, path, busy))
 
     # levels: a material starts after every material it leads into (inside the selection) has finished
     @functools.lru_cache(maxsize=None)
@@ -503,13 +575,14 @@ def main():
     print(f'{a.board}, {a.pieces} pieces{", split " + a.split if a.split else ""}'
           f'{f", at most {a.max_per_side} per side" if a.max_per_side else ""}: {len(ms)} materials, '
           f'{count(sum(positions.values()))} positions per side to move')
-    print(f'RAM per group {size(a.ram)}, {cost:g} B per position: at most {count(max_pos)} positions per group')
+    print(f'RAM {size(a.ram)}' + (', each material\'s memory from the engine\'s plan' if engine else f', {cost:g} B per position: at most {count(max_pos)} positions per group'))
     for g in ('material', 'tempi', 'configuration'):
         if g in by:
             what = {'material': 'whole', 'tempi': 'packs of tempi cells', 'configuration': 'and packs of configurations'}[g]
             print(f'  {g:13} {by[g][0]:4} materials, {by[g][1]:,} groups ({what})')
-    print(f'  total         {total_groups:,} groups; the largest {count(max(p[2] for p in plan.values()))} positions '
-          f'({size(max(p[2] for p in plan.values()) * cost)})')
+    big_m = max(ms, key=lambda m: plan[m][2])
+    print(f'  total         {total_groups:,} groups; the largest {count(plan[big_m][2])} positions per side '
+          + (f'({name(big_m)}: {engine[name(big_m)][1]:,} MiB, the engine\'s plan)' if engine else f'({size(plan[big_m][2] * cost)})'))
     if unfit:
         n = sum(p[3] for _, p in unfit)
         print(f'  do not fit    {n:,} groups in {len(unfit)} materials, e.g. ' +
@@ -526,20 +599,18 @@ def main():
     print(f'DAG: {levels} levels (the critical path in groups), width max {max(w):,}, mean {total_groups / levels:,.0f}')
     marks = sorted({0, levels // 4, levels // 2, 3 * levels // 4, levels - 1})
     print('  width by level: ' + ', '.join(f'{i}: {w[i]:,}' for i in marks))
-    if refine:
+    if refine and not b_:
         def when(units):
             if not a.rate:
                 return f'{count(units)} positions'
             d = units / a.rate / 86400
             return f'{d:,.0f} days' if d >= 2 else f'{d * 24:,.1f} h'
-        print(f'{a.cores} cores (target utilization {a.target:.0%}), the time of a group its positions'
-              + (f' at {a.rate:,.0f} per second' if a.rate else '') + ':')
-        print(f'  {"group limit":>12} {"groups":>10} {"makespan":>12} {"utilization":>11} {"critical path":>14}')
-        for cap, g, span_, util, path in refine:
-            print(f'  {count(cap):>12} {g:>10,} {when(span_):>12} {util:>11.0%} {when(path):>14}')
-        print(f'  total work {when(work)} on one core; the critical path is the floor of the makespan')
+        span_, work, path, busy = refine[-1]
+        print(f'{a.cores} threads, groups cut for the RAM only, threads by their share of it (policy=share), the time of a group '
+              f'its positions' + (f' at {a.rate:,.0f} per second' if a.rate else '') + f': makespan {when(span_)}, '
+              f'cores busy {busy:.0%}; on one thread: the longest chain {when(path)}, all the work {when(work)}')
     if b_:
-        estimate(a, b_, board, ms, plan, positions, canon, refine, max_pos, cost)
+        estimate(a, b_, board, ms, plan, positions, canon, refine, max_pos, cost, sides, serial, claim)
     if a.materials:
         print(f'{"material":12} {"positions":>10} {"granularity":13} {"groups":>10} {"largest":>10} {"MB":>8} {"start":>5} {"levels":>6}')
         for m in sorted(ms, key=lambda m: (start(m), name(m))):
@@ -548,21 +619,22 @@ def main():
                   f'{largest * cost / 1e6:>8.0f} {start(m):>5} {span(m):>6}' + ('  does not fit' if uf else ''))
 
 
-def estimate(a, b, board, ms, plan, positions, canon, refine, max_pos, cost):
+def estimate(a, b, board, ms, plan, positions, canon, refine, max_pos, cost, sides=lambda m: 2, serial=0.0, claim=None):
     """space, I/O and time of the build on the machine (synthesis section 7.4)"""
     n = a.metrics if b['depth'] else 1
     legal = lambda m: positions[m] if m in positions else sum(c * board.kings(m) for c in board.cells[(m[0], m[2])].values())
 
     pos = legal                                                 # positions per side to move: the index is perfect
-    P = sum(pos(m) for m in ms)                                 # slots per side to move, stored materials
-    depth = 2 * P * b['depth'] * n                              # both sides to move
-    outcome = 2 * P * b['outcome'] * n                          # each metric's build writes its own (identical) outcomes
+    P = sum(pos(m) for m in ms)                                 # positions per side to move, stored materials
+    built = sum(sides(m) * pos(m) for m in ms)                  # as built: one side for a material that is its own mirror
+    depth = built * b['depth'] * n
+    outcome = built * b['outcome'] * n                          # each metric's build writes its own (identical) outcomes
     files = depth + outcome
     # scratch: the depth sink's group-order files of the jobs writing side by side (a file written under a temporary
     # name becomes the final one by a rename, so it is counted in the files already); values of 1 byte (thompson86) or
     # 2 (tbgen) per position and side
     v = 0 if not b['depth'] else (2 if b['two_sided'] else 1)
-    scratch = sum(sorted((2 * pos(m) * v for m in ms), reverse=True)[:a.cores])
+    scratch = 0 if claim and not any(claim(m, plan[m][2]) >= a.ram for m in ms) else sum(sorted((sides(m) * pos(m) * v for m in ms), reverse=True)[:a.cores])
     # reads: each build reads the files of the materials it leads into (depths for dtm, outcomes otherwise)
     best = worst = 0
     for metric in range(max(n, 1)):
@@ -572,13 +644,13 @@ def estimate(a, b, board, ms, plan, positions, canon, refine, max_pos, cost):
             for s_ in {canon(x) for x in successors(m)} - {m}:
                 if s_[0] + s_[1] == 0 or s_[2] + s_[3] == 0:
                     continue
-                worst += pos(s_) * per_pos
+                worst += sides(s_) * pos(s_) * per_pos / 2
                 used.add(s_)
-        best += sum(pos(x) * per_pos for x in used)
+        best += sum(sides(x) * pos(x) * per_pos / 2 for x in used)
     cal = read_calibration(a.calibration) if a.calibration else None
     # groups that do not fit RAM at the builder's cost: rung 3, about a dozen plane streams per level. The number of
     # levels is an outcome (the longest win), so a range: at least the calibration build's, at most what the byte holds
-    big = [g for p_ in plan.values() for v in p_[1].values() for g in v if g * cost > a.ram]
+    big = [g for m, p_ in plan.items() for v in p_[1].values() for g in v if (claim(m, g) >= a.ram if claim else g * cost > a.ram)]
     per_level = sum(12 * 2 * g / 8 for g in big) * n
     if a.levels:
         lv_lo = lv_hi = a.levels
@@ -595,14 +667,17 @@ def estimate(a, b, board, ms, plan, positions, canon, refine, max_pos, cost):
         clock = (a.bench_ghz or this_ghz()) / a.ghz
         metrics = sorted(profile.cost)
         cpu = path_s = 0
-        for metric in metrics:
-            w = lambda m, metric=metric: 2 * profile.us(metric, sum(m)) * 1e-6 * clock
-            span_m, _, path_m = simulate(plan, ms, set(ms), a.cores, canon, w)
+        conv = profile.cost.get('convert')
+        for metric in [x for x in metrics if x != 'convert']:
+            w = lambda m, metric=metric: sides(m) * profile.us(metric, sum(m)) * 1e-6 * clock
+            x = (lambda m: plan[m][2] * profile.us('convert', sum(m)) * 1e-6 * clock) if conv else None
+            span_m, _, path_m, busy_m = simulate(plan, ms, set(ms), a.cores, canon, w, a.ram, cost, serial,
+                                                 a.physical_cores, a.smt_gain, claim=claim, extra=x)
             cpu += span_m
             path_s = max(path_s, path_m)
-        cpu *= n / len(metrics) if b['depth'] else 1
+        cpu *= n / len([x for x in metrics if x != 'convert']) if b['depth'] else 1
         shown = ', '.join(f'{x} {profile.us(x, a.pieces):.2f}' for x in metrics)
-        lev = ', '.join(f'{x} {profile.least_levels(x)}' for x in metrics)
+        lev = ', '.join(f'{x} {profile.least_levels(x)}' for x in metrics if x != 'convert')
         profile_line = (f'  profile instrumented build to {profile.measured} pieces: at {a.pieces} pieces {shown} µs per position '
                         f'and side' + (' (extrapolated)' if a.pieces > profile.measured else '') + f'; levels are an outcome, '
                         f'at least {lev} (measured)')
@@ -617,8 +692,8 @@ def estimate(a, b, board, ms, plan, positions, canon, refine, max_pos, cost):
     else:
         us, source = b['us'] * REF_GHZ / a.ghz, '6x6 calibration scaled by clock'
     us *= 1e-6
-    span_, work, path = refine[-1][2], refine[-1][2] * 0 + sum(sum(sum(v) for v in p_[1].values()) for p_ in plan.values()), refine[-1][4]
-    cpu = span_ * 2 * us * n                                    # both sides to move, one metric after another
+    span_, work, path, busy = refine[-1]                        # in positions as built (the weight: the sides)
+    cpu = span_ * us * n                                        # one metric after another
     def t(sec):
         for unit, d in (('days', 86400), ('h', 3600), ('min', 60)):
             if sec >= 2 * d:
@@ -641,11 +716,13 @@ def estimate(a, b, board, ms, plan, positions, canon, refine, max_pos, cost):
         print(f'  lookups {count(look)} into other materials\' files ({bench["moves"] * (bench["captures"] + bench["promotions"]):.2f} '
               f'per position): random reads, cheap while the inputs stay in the page cache')
     if profile:
-        print(f'  time    CPU {t(cpu)} on {a.cores} cores (each material at its own measured or extrapolated cost; '
-              f'critical path {t(path_s)}); with the disk time: {t(max(cpu, io_lo))} (overlapped) to {t(cpu + io_hi)}')
+        print(f'  time    {t(cpu)} on {a.cores} threads{f" ({a.physical_cores} cores)" if a.physical_cores else ""}, '
+              f'threads shared as the Snakefile does (each material at its own measured or extrapolated cost on one thread, '
+              f'serial fraction {serial:g}' + (', conversions included' if conv else '') + f'; the longest chain on one thread {t(path_s)}); '
+              f'with the disk time: {t(max(cpu, io_lo))} (overlapped) to {t(cpu + io_hi)}')
         return
-    print(f'  time    CPU {t(cpu)} on {a.cores} cores ({us * 1e6:.2f} µs per position and side, {source}; '
-          f'critical path {t(path * 2 * us * n)}); '
+    print(f'  time    {t(cpu)} on {a.cores} threads, shared as the Snakefile does ({us * 1e6:.2f} µs per position and side, {source}; '
+          f'serial fraction {serial:g}; cores busy {busy:.0%}; the longest chain on one thread {t(path * us * n)}); '
           f'with the disk time: {t(max(cpu, io_lo))} (overlapped) to {t(cpu + io_hi)}')
     if a.board != '6x6' and not a.us and not bench:
         print('          the 6x6 calibration is a floor for larger boards (longer rays, flying kings, inputs out of cache): pass --us')

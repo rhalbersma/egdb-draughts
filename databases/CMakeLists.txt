@@ -288,7 +288,7 @@ set(CALIBRATE_PIECES "${default_cal}" CACHE STRING "the pieces of the instrument
 set(cal_dir "${CMAKE_BINARY_DIR}/calibration")
 set(cal_builds)
 foreach(metric IN LISTS METRICS)
-    list(APPEND cal_builds COMMAND ${SNAKEMAKE} --config metric=${metric} pieces=${CALIBRATE_PIECES} dir=${cal_dir}
+    list(APPEND cal_builds COMMAND ${SNAKEMAKE} --config metric=${metric} pieces=${CALIBRATE_PIECES} dir=${cal_dir} policy=seq
                                    --omit-from check --quiet rules)
 endforeach()
 add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/calibration.tsv"

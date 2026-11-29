@@ -11,7 +11,14 @@ Every build is a calibration run, as a profile-guided build: each material's log
 material, pieces, positions, groups, levels, frontier positions summed over the rounds, seconds in pass 0, in the
 rounds, in writing, in all). A small build (fewer pieces) measures what the rules, the engine and the machine cost per
 position and how the levels grow; src/egdb_layout.py --calibration extrapolates from it to the build to plan.
+The conversions into the probe format (tbgen, probe=1) come as rows of the metric "convert": their positions are the
+material's slots (positions per side to move), their seconds the whole conversion with its check.
+
+The times are wall seconds, so a calibration build must give each job one thread (policy=seq): its seconds are then
+the cost on one thread, which the estimate shares out over the threads as the Snakefile does.
 """
+
+import re
 
 import os
 import sys
@@ -27,7 +34,14 @@ def main():
         for f in files:
             if f.endswith('.log'):
                 with open(os.path.join(d, f)) as fh:
-                    rows += [line.rstrip('\n').split('\t')[1:] for line in fh if line.startswith('stats\t')]
+                    for line in fh:
+                        if line.startswith('stats\t'):
+                            rows.append(line.rstrip('\n').split('\t')[1:])
+                        elif line.startswith('convert '):        # convert <material> <metric>: ... (<slots> slots; ...) ..., <s> s
+                            m = re.match(r'convert (\S+) \S+: .*\((\d+) slots;.*?([\d.]+) s\s*$', line)
+                            if m:
+                                n = sum(map(int, m.group(1).split('-')[:2]))
+                                rows.append(['convert', m.group(1), str(n), m.group(2), '1', '0', '0', '0', '0', '0', m.group(3)])
     if not rows:
         sys.exit(f'{root}: no stats lines (build logs of thompson86 or tbgen)')
     print('#' + '\t'.join(FIELDS))

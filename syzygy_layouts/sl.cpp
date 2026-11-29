@@ -582,6 +582,7 @@ int hook(void* ext, std::uint64_t idx) { Table const& T = *static_cast<Table con
 //   SL_DIR_SPREAD=k       the directory's entries k times as far apart, to give it the footprint of a larger store
 //   SL_DIR_STAGES=4       the directory's line is asked for in a step of its own (default 3: read in the first step)
 //   SL_CACHESIM=1         no timing: the block sequence replayed against caches smaller than the set
+//                         (with SL_BLOCKSEQ=file: the sequence written to that file as u64, nothing else)
 inline std::uint64_t mix64(std::uint64_t x) { x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33; x *= 0xc4ceb9fe1a85ec53ULL; x ^= x >> 33; return x; }
 inline std::uint64_t mulhi(std::uint64_t a, std::uint64_t b) { return std::uint64_t((static_cast<unsigned __int128>(a) * b) >> 64); }
 
@@ -820,6 +821,7 @@ int bench(char const* tbdir, std::string const& outdir, std::string const& vname
                         std::uint32_t t;
                         if (T.dat) seq.push_back(first[p.sub] + std::uint64_t(find_page(T, p.idx, t) - T.dat) / 4096);
                 }
+                if (char const* f = std::getenv("SL_BLOCKSEQ")) { write_file(f, seq.data(), 8 * seq.size()); return 0; }    // for tools/asyncsim
                 cachesim(seq, mode.rfind("trace:", 0) == 0 ? "game" : mode);
                 return 0;
         }

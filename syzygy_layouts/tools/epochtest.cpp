@@ -13,7 +13,7 @@
 //   search thread   batch:    seen = epoch (acquire, release); per block: tag (acquire) == number + 1 ? read the slot
 //                                                                        : push the number on its own request ring
 //                   idle:     seen = 0 (release)
-//                   waking:   seen = epoch (seq_cst), the first tag read after it seq_cst
+//                   waking:   seen = epoch (seq_cst), every tag read of that batch seq_cst
 //   helper          per batch of victims: tags = 0 (seq_cst); epoch = E + 1 (release); wait until every thread has
 //                   seen == 0 or seen >= E + 1 (seq_cst loads); write the blocks; tags = number + 1 (release)
 //
@@ -91,7 +91,6 @@ void reader(int id, Seen& seen, Ring& ring, bool weakwake)
                 for (std::size_t i = 0; i < m; ++i) {
                         want[i] = std::uint32_t(rng() % BLOCKS);
                         std::uint32_t const tag = tags[want[i] % SLOTS].load(first_seq ? std::memory_order_seq_cst : std::memory_order_acquire);
-                        first_seq = false;
                         have[i] = tag == want[i] + 1;
                         if (!have[i]) { ++misses; dropped += !ring.push(want[i]); }
                 }

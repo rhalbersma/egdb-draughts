@@ -3360,15 +3360,27 @@ void print_plan(std::vector<Material> const& mats)
                         return net;
                 });
         });
-        auto const pct = [&](std::uint64_t x) { return std::format("{} ({:.0f} %)", x, total ? 100.0 * double(x) / double(total) : 0.0); };
+        // a count with thousands separators; bytes with their size in MiB or GiB behind them
+        auto const num = [](std::uint64_t x) {
+                std::string t = std::to_string(x);
+                for (int i = int(t.size()) - 3; i > 0; i -= 3) t.insert(std::size_t(i), ",");
+                return t;
+        };
+        auto const bytes = [&](std::uint64_t x) {
+                double const mib = double(x) / 1048576.0;
+                return num(x) + (mib >= 1024.0 ? std::format(" ({:.1f} GiB)", mib / 1024.0) : std::format(" ({:.1f} MiB)", mib));
+        };
+        auto const pct = [&](std::uint64_t x) { return std::format("{} positions, {:.0f} %", bytes(x), total ? 100.0 * double(x) / double(total) : 0.0); };
         std::uint64_t n_one = 0;
         for (Material const c : mats) n_one += one_sided(c);
-        std::cout << "# jobs: " << mats.size() << " materials, " << total << " positions (" << n_one << " materials are their own mirror image: White to move only)\n"
-                  << "# build files before compression: depth " << total << " bytes, wdl " << (total + 3) / 4 << " bytes\n"
-                  << "# positions alive at the peak, a material's files released after the last build that reads them:\n"
-                  << "#   by pieces, in the order of the list   " << pct(listed) << "\n"
-                  << "#   the next build the one that releases most   " << pct(eager) << "\n"
-                  << "#   floor: " << at_floor.name() << " with all it reads   " << pct(floor) << std::endl;
+        std::cout << "# jobs: " << num(mats.size()) << " materials, " << num(total) << " positions (" << n_one << " materials are their own mirror image: White to move only)\n"
+                  << "# build files before compression (a depth byte per position, wdl two bits):\n"
+                  << "#   depth   " << bytes(total) << "\n"
+                  << "#   wdl     " << bytes((total + 3) / 4) << "\n"
+                  << "# depth bytes alive at the peak, a material's files released after the last build that reads them:\n"
+                  << "#   by pieces, in the order of the list          " << pct(listed) << "\n"
+                  << "#   the next build the one that releases most    " << pct(eager) << "\n"
+                  << "#   floor: " << at_floor.name() << " with all it reads         " << pct(floor) << std::endl;
 }
 
 // dtm: every value equals egdb_6x6's DTM; dtc, dtz: the same wins and losses as egdb_6x6; all: every value equals its

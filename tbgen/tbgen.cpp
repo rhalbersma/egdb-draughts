@@ -1485,42 +1485,69 @@ struct Codec {
         std::uint8_t loss_code(int d) const { return std::uint8_t(parity ? MATE - d / 2 : MATE - d); }
 };
 
-// The cell stores: get (any thread), put (the block's owner: no other thread writes its colour in that phase), cas (a
-// predecessor's write), scan (the cells of a colour's block holding one of 8 codes: handle(id); und: its UNKNOWN and
-// CHANGED cells counted)
+// The cell stores. A store owns the cells of a group; the engine reads them through views, one per side to move: a
+// view's cell q is position q of that side (table[stm] in solve_group_engine). A view: [] or get (any thread),
+// put (the block's owner: no other thread writes its cells in that phase), cas (a predecessor's write), scan (the
+// cells of a block holding one of 8 codes: handle(q); und: its UNKNOWN and CHANGED cells counted), same_cells (two
+// views of the same cells: a material that is its own colour mirror, solved in one table)
+//
+// Byte cells: one vector, a view a span over its cells
 struct Bytes {
         static constexpr int bits = 8;
         std::uint64_t P;
         std::vector<std::uint8_t> t;
-        Bytes(std::uint64_t p, std::uint8_t init, int colours = 2) : P(p), t(std::uint64_t(colours) * p, init) {}
+        Bytes(std::uint64_t p, std::uint8_t init, int tables = 2) : P(p), t(std::uint64_t(tables) * p, init) {}
         std::size_t bytes() const { return t.size(); }
-        std::uint8_t get(std::uint64_t id) const { return std::atomic_ref<std::uint8_t>(const_cast<std::uint8_t&>(t[id])).load(std::memory_order_relaxed); }
-        void put(std::uint64_t id, std::uint8_t c) { t[id] = c; }
-        bool cas(std::uint64_t id, std::uint8_t& from, std::uint8_t to) { return std::atomic_ref<std::uint8_t>(t[id]).compare_exchange_weak(from, to, std::memory_order_relaxed); }
-        template<class F> void scan(int col, std::uint64_t lo, std::uint64_t hi, std::array<std::uint8_t, 8> const& codes, std::uint8_t cu, std::uint8_t cc, std::uint64_t& und, F&& handle)
-        {
-                constexpr std::uint64_t ones = 0x0101010101010101ull, low7 = 0x7f7f7f7f7f7f7f7full;
-                auto const zero = [](std::uint64_t x) { return ~(((x & low7) + low7) | x | low7); };
-                std::uint64_t pat[8];
-                for (std::size_t k = 0; k < 8; ++k) pat[k] = ones * codes[k];
-                std::uint64_t const pu = ones * cu, pc = ones * cc;
-                std::uint8_t const* const cells = t.data();
-                auto const one = [&](std::uint64_t q) {
-                        std::uint8_t const c = cells[q];
-                        und += c == cu || c == cc;
-                        for (std::uint8_t k : codes) if (c == k) { handle(q); return; }
-                };
-                std::uint64_t q = std::uint64_t(col) * P + lo, end = std::uint64_t(col) * P + hi;
-                for (; q < end && q % 8 != 0; ++q) one(q);
-                for (; q + 8 <= end; q += 8) {
-                        std::uint64_t w;
-                        std::memcpy(&w, cells + q, 8);
-                        und += std::uint64_t(std::popcount(zero(w ^ pu) | zero(w ^ pc)));
-                        std::uint64_t m = 0;
-                        for (std::size_t k = 0; k < 8; ++k) m |= zero(w ^ pat[k]);
-                        for (; m != 0; m &= m - 1) handle(q + std::uint64_t(std::countr_zero(m)) / 8);
+        struct View {
+                std::span<std::uint8_t> s;
+                std::uint8_t get(std::uint64_t q) const { return std::atomic_ref<std::uint8_t>(s[q]).load(std::memory_order_relaxed); }
+                std::uint8_t operator[](std::uint64_t q) const { return get(q); }
+                void put(std::uint64_t q, std::uint8_t c) const { s[q] = c; }
+                bool cas(std::uint64_t q, std::uint8_t& from, std::uint8_t to) const { return std::atomic_ref<std::uint8_t>(s[q]).compare_exchange_weak(from, to, std::memory_order_relaxed); }
+                bool same_cells(View const& o) const { return s.data() == o.s.data(); }
+                template<class F> void scan(std::uint64_t lo, std::uint64_t hi, std::array<std::uint8_t, 8> const& codes, std::uint8_t cu, std::uint8_t cc, std::uint64_t& und, F&& handle) const
+                {
+                        constexpr std::uint64_t ones = 0x0101010101010101ull, low7 = 0x7f7f7f7f7f7f7f7full;
+                        auto const zero = [](std::uint64_t x) { return ~(((x & low7) + low7) | x | low7); };
+                        std::uint64_t pat[8];
+                        for (std::size_t k = 0; k < 8; ++k) pat[k] = ones * codes[k];
+                        std::uint64_t const pu = ones * cu, pc = ones * cc;
+                        std::uint8_t const* const cells = s.data();
+                        auto const one = [&](std::uint64_t q) {
+                                std::uint8_t const c = cells[q];
+                                und += c == cu || c == cc;
+                                for (std::uint8_t k : codes) if (c == k) { handle(q); return; }
+                        };
+                        std::uint64_t q = lo;
+                        for (; q < hi && q % 8 != 0; ++q) one(q);
+                        for (; q + 8 <= hi; q += 8) {
+                                std::uint64_t w;
+                                std::memcpy(&w, cells + q, 8);
+                                und += std::uint64_t(std::popcount(zero(w ^ pu) | zero(w ^ pc)));
+                                std::uint64_t m = 0;
+                                for (std::size_t k = 0; k < 8; ++k) m |= zero(w ^ pat[k]);
+                                for (; m != 0; m &= m - 1) handle(q + std::uint64_t(std::countr_zero(m)) / 8);
+                        }
+                        for (; q < hi; ++q) one(q);
                 }
-                for (; q < end; ++q) one(q);
+        };
+        View table(int k) { return { std::span<std::uint8_t>(t).subspan(std::uint64_t(k) * P, P) }; }
+};
+
+// a view of a packed store (cells of 4 or 3 bits cannot be a span): the store and the side's first cell
+template<class Store>
+struct PackedView {
+        Store* s;
+        int side;
+        std::uint64_t b0;
+        std::uint8_t get(std::uint64_t q) const { return s->get(b0 + q); }
+        std::uint8_t operator[](std::uint64_t q) const { return get(q); }
+        void put(std::uint64_t q, std::uint8_t c) const { s->put(b0 + q, c); }
+        bool cas(std::uint64_t q, std::uint8_t& from, std::uint8_t to) const { return s->cas(b0 + q, from, to); }
+        bool same_cells(PackedView const& o) const { return s == o.s && side == o.side; }
+        template<class F> void scan(std::uint64_t lo, std::uint64_t hi, std::array<std::uint8_t, 8> const& codes, std::uint8_t cu, std::uint8_t cc, std::uint64_t& und, F&& handle) const
+        {
+                s->scan(side, lo, hi, codes, cu, cc, und, [&](std::uint64_t id) { handle(id - b0); });
         }
 };
 
@@ -1532,6 +1559,8 @@ struct Nibbles {
         std::vector<std::uint8_t> t;
         Nibbles(std::uint64_t p, std::uint8_t init, int = 2) : P(p), Pb((p + 1) / 2), t(2 * ((p + 1) / 2) + 8, std::uint8_t(init * 0x11)) {}
         std::size_t bytes() const { return t.size(); }
+        using View = PackedView<Nibbles>;
+        View table(int k) { return { this, k, std::uint64_t(k) * P }; }
         std::uint64_t at(std::uint64_t id) const { return (id / P) * Pb + (id % P) / 2; }
         int shift(std::uint64_t id) const { return int(4 * ((id % P) & 1)); }
         std::uint8_t get(std::uint64_t id) const
@@ -1592,6 +1621,8 @@ struct Packed3 {
         static constexpr std::uint64_t ones = 0x1249249249249249ull, low2 = 3 * ones, high = 4 * ones;
         Packed3(std::uint64_t p, std::uint8_t init, int = 2) : P(p), Pw((p + 20) / 21), t(2 * ((p + 20) / 21) + 1, ones * init) {}
         std::size_t bytes() const { return 8 * t.size(); }
+        using View = PackedView<Packed3>;
+        View table(int k) { return { this, k, std::uint64_t(k) * P }; }
         std::uint64_t at(std::uint64_t id) const { return (id / P) * Pw + (id % P) / 21; }
         int shift(std::uint64_t id) const { return int(3 * ((id % P) % 21)); }
         std::uint8_t get(std::uint64_t id) const
@@ -1676,24 +1707,39 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         auto const win_code = [&](int d) { return !ord ? FRESH_WIN : in_win(d) ? Z.win_code(d - base) : WIN_LATER; };
         auto const loss_code = [&](int d) { return !ord ? FRESH_LOSS : in_loss(d) ? Z.loss_code(d - base) : LOSS_LATER; };
         std::uint64_t const P = g.P, NB = num_blocks(P);
-        // A one-sided material (dtm, the whole material one group, byte cells): one table, and two views of it. Cell q is
-        // the position q with White to move, which is its mirror image with Black to move. Read as the latter, its
-        // moves and unmoves lead to White-to-move positions: cells of the same table, at their own indices. The plies
-        // alternate as for two tables: an even ply is White's sweep (the loss checks, the losses of its depth), an
-        // odd one Black's (the wins of its depth mark candidates); a depth is acted on once
+        // The tables: table[stm] is a view of the store's cells for the side to move stm (0 White, 1 Black). Cell q of
+        // a table is position q with that side to move, and a sweep of one side reads and writes its own table and
+        // marks in the other's. A one-sided material (dtm, the whole material one group, byte cells) is its own colour
+        // mirror: with Black to move a position is its mirror image with White to move, so the store holds one table
+        // and table[1] is a view of the cells of table[0]. A cell of such a table is then read as the Black-to-move
+        // mirror image of its position (position()): its moves and unmoves lead to White-to-move positions, cells of
+        // the same table at their own indices. The plies alternate as for two tables; where both views are the same
+        // cells a depth is acted on once: White's sweep checks the candidates and acts on the losses of its depth,
+        // Black's lets the wins of its depth mark candidates
         bool const sym = one_sided(g.mi->c) && g.all && par && ord && Cells::bits == 8 && dynamic_cast<ByteSink*>(&sink) != nullptr;
-        int const ncol = sym ? 1 : 2;
-        auto const pos = [&](std::uint64_t id) { return g.pos(id % P, int(id / P)); };
-        struct View { Pos p; std::uint64_t gp, other; };        // a cell's position, its index in the group, the table its moves lead into
-        auto const view = [&](std::uint64_t id) -> View {
-                if (!sym) return { pos(id), id % P, (1 - id / P) * P };
-                Pos const p = mirror(g.pos(id, 0));
-                return { p, g.index(p), 0 };
+        Cells store(P, UNKNOWN, sym ? 1 : 2);
+        struct Place { Pos p; std::uint64_t gp; };              // a position and its index in the group
+        struct Table {
+                typename Cells::View cells;
+                Group const* g;
+                int stm;                                        // the side to move whose sweep this view is
+                int k;                                          // the table's own data (snapshots, counts): 0, or 1 for a second table
+                bool both;                                      // the one table of a one-sided material
+                std::uint8_t operator[](std::uint64_t q) const { return cells.get(q); }
+                bool same_cells(Table const& o) const { return cells.same_cells(o.cells); }
+                Pos at(std::uint64_t q) const { return g->pos(q, k); }             // the position cell q is stored for
+                Place position(std::uint64_t q) const                               // the position whose moves and unmoves cell q takes
+                {
+                        if (!both) return { g->pos(q, stm), q };
+                        Pos const p = mirror(g->pos(q, 0));
+                        return { p, g->index(p) };
+                }
         };
-        Cells cells(P, UNKNOWN, ncol);
-        std::vector<std::vector<char>> snapz[2];                // per colour and block: the PAWN_WIN depths (16 bits), zstd
-        std::vector<std::array<std::uint64_t, 4>> snap_mask[2]; // per colour and block: their depths mod 256
-        std::vector<std::uint8_t> snap_has[2];                  // per colour: the depths mod 256 that occur
+        std::array<Table, 2> const table{ Table{ store.table(0), &g, 0, 0, sym }, Table{ store.table(sym ? 0 : 1), &g, 1, sym ? 0 : 1, sym } };
+        int const n_tables = table[0].same_cells(table[1]) ? 1 : 2;     // the tables with cells of their own
+        std::vector<std::vector<char>> snapz[2];                // per table and block: the PAWN_WIN depths (16 bits), zstd
+        std::vector<std::array<std::uint64_t, 4>> snap_mask[2]; // per table and block: their depths mod 256
+        std::vector<std::uint8_t> snap_has[2];                  // per table: the depths mod 256 that occur
         std::atomic<std::uint64_t> snap_bytes{ 0 };
         constexpr int HMAX = 4096;
         std::vector<std::uint64_t> hist[2] = { std::vector<std::uint64_t>(HMAX), std::vector<std::uint64_t>(HMAX) };   // pass 0's wins by depth
@@ -1705,26 +1751,26 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         std::array<bool, 256> weaker{};                         // the codes any win replaces
         for (std::uint8_t c : { UNKNOWN, CHANGED, PAWN_DRAW, PAWN_WIN }) if (c != eng::NONE) weaker[c] = true;
         bool const faster = ord && !par;        // no parity: a sweep marks wins of two depths, the faster replaces the slower
-        auto const set_win_value = [&](std::uint64_t id, std::uint8_t v) {
-                std::uint8_t c = cells.get(id);
+        auto const set_win_value = [&](Table const& t, std::uint64_t q, std::uint8_t v) {
+                std::uint8_t c = t[q];
                 while (weaker[c] || (faster && c > v && Z.won(c)))
-                        if (cells.cas(id, c, v)) { ++wins_written; return; }
+                        if (t.cells.cas(q, c, v)) { ++wins_written; return; }
         };
-        auto const set_changed = [&](std::uint64_t id) {
-                std::uint8_t c = cells.get(id);
-                while (c == UNKNOWN) if (cells.cas(id, c, CHANGED)) return;
+        auto const set_changed = [&](Table const& t, std::uint64_t q) {
+                std::uint8_t c = t[q];
+                while (c == UNKNOWN) if (t.cells.cas(q, c, CHANGED)) return;
         };
-        auto const retro = [&](View const& w, auto&& f) {
-                for_each_inside_predecessor(g, w.p, w.gp, [&](std::uint64_t i) { f(w.other + i); });
+        auto const retro = [&](Place const& w, auto&& f) {      // f: the cells of its predecessors, in the other side's table
+                for_each_inside_predecessor(g, w.p, w.gp, f);
         };
-        auto const mark_wins = [&](View const& w, int e) {      // a loss in e: its predecessors won in e + 1
+        auto const mark_wins = [&](Table const& into, Place const& w, int e) {  // a loss in e: its predecessors won in e + 1
                 std::uint8_t v = FRESH_WIN;
                 if (ord) {
                         note_depth(e + 1);
                         v = win_code(e + 1);
                         if (v == WIN_LATER) { std::cerr << "engine: a win in " << e + 1 << " beyond the window" << std::endl; std::abort(); }
                 }
-                retro(w, [&](std::uint64_t u) { set_win_value(u, v); });
+                retro(w, [&](std::uint64_t u) { set_win_value(into, u, v); });
         };
         // an exit's value for the side moving: unordered as wdl only (win, draw or loss in 1)
         auto const exit_value = [&](Pos const& p, MoveRef const& m) -> std::uint16_t {
@@ -1746,19 +1792,22 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 return wn < INF ? win_value(wn) : drawn ? std::uint16_t(0) : loss(l);
         };
 
-        // pass 0, colour by colour (its blocks are the blocks of the sweeps, for the snapshot)
+        // pass 0, table by table (its blocks are the blocks of the sweeps, for the snapshot)
         auto const t0 = std::chrono::steady_clock::now();
-        for (int col = 0; col < ncol; ++col) {
+        for (int stm = 0; stm < n_tables; ++stm) {
+                Table const& t = table[std::size_t(stm)];
+                auto const& cells = t.cells;
+                int const col = t.k;
                 snapz[col].resize(NB);
                 snap_mask[col].assign(NB, {});
                 snap_has[col].assign(256, 0);
-                for_blocks(policy, P, [&](std::uint64_t lo0, std::uint64_t hi0) {
+                for_blocks(policy, P, [&](std::uint64_t lo, std::uint64_t hi) {
                         int md = 0;
-                        std::uint64_t const lo = std::uint64_t(col) * P + lo0, hi = std::uint64_t(col) * P + hi0;
+                        std::uint64_t const lo0 = lo;
                         std::vector<std::uint16_t> sdepth;
                         std::array<std::uint64_t, 8> wins_at{};         // this block's wins of depths below 8, the rest singly
                         for (std::uint64_t id = lo; id < hi; ++id) {
-                                Pos const p = pos(id);
+                                Pos const p = t.at(id);
                                 bool any = false, in = false, drawn = false;
                                 int wn = INF, l = 0;
                                 for_each_move(pad_pos(p), [&](MoveRef const& m) {
@@ -1806,26 +1855,27 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
 
         // rtbgen's check_loss: every move inside to an opened win. Ordered: the depth from the slowest of them and of the
         // exits; in time (e <= ply) it marks its wins at once, a deeper loss waits for its ply. Unordered: LOST at once
-        auto const check_loss = [&](std::uint64_t q, int ply) -> bool {
-                View const w = view(q);
+        auto const check_loss = [&](Table const& own, Table const& other, std::uint64_t q, int ply) -> bool {
+                auto const& cells = own.cells;
+                Place const w = own.position(q);
                 Pos const& p = w.p;
-                std::uint64_t const gp = w.gp, other = w.other;
+                std::uint64_t const gp = w.gp;
                 int worst = 0;
                 bool const all = for_each_move(pad_pos(p), [&](MoveRef const& m) {
                         if (!inside_ref(m)) return true;
-                        std::uint8_t const c = cells.get(other + successor_index(g, p, gp, m));
+                        std::uint8_t const c = other[successor_index(g, p, gp, m)];
                         if (!ord) return c == WON || c == FRESH_WIN;
                         if (!won(c) || win_depth(c) > ply - 1) return false;
                         worst = std::max(worst, win_depth(c));
                         return true;
                 });
                 if (!all) {
-                        // one table: another thread may have marked this cell won meanwhile (a move of it leads to a loss)
-                        if (sym) { for (std::uint8_t c = CHANGED; c == CHANGED && !cells.cas(q, c, UNKNOWN);) {} }
+                        // the same cells: another thread may have marked this cell won meanwhile (a move of it leads to a loss)
+                        if (own.same_cells(other)) { for (std::uint8_t c = CHANGED; c == CHANGED && !cells.cas(q, c, UNKNOWN);) {} }
                         else cells.put(q, UNKNOWN);
                         return false;
                 }
-                if (!ord) { cells.put(q, LOST); mark_wins(w, 0); return true; }
+                if (!ord) { cells.put(q, LOST); mark_wins(other, w, 0); return true; }
                 int e = worst + 1;
                 if (X)
                         for_each_move(pad_pos(p), [&](MoveRef const& m) {      // the exits all lose (else pass 0 wrote a win or PAWN_DRAW)
@@ -1833,7 +1883,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 return true;
                         });
                 cells.put(q, loss_code(e));
-                if (e <= ply) mark_wins(w, e);
+                if (e <= ply) mark_wins(other, w, e);
                 else note_depth(e + 1);
                 return true;
         };
@@ -1862,23 +1912,25 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 }
                 int const old = base;
                 eng::Codec const Zc = Z;
-                for (int col = 0; col < ncol; ++col)
-                        for_blocks(policy, P, [&](std::uint64_t lo, std::uint64_t hi) {
-                                std::uint64_t const b0 = std::uint64_t(col) * P;
+                for (int stm = 0; stm < n_tables; ++stm)
+                        for_blocks(policy, P, [&, stm](std::uint64_t lo, std::uint64_t hi) {
+                                Table const& t = table[std::size_t(stm)];
+                                auto const& cells = t.cells;
+                                int const col = t.k;
                                 std::array<std::uint8_t, block_size> stage{};
                                 bool any = false;
-                                for (std::uint64_t q = b0 + lo; q < b0 + hi; ++q) {
+                                for (std::uint64_t q = lo; q < hi; ++q) {
                                         std::uint8_t const c = cells.get(q);
                                         if (Zc.won(c)) {
                                                 int const d = Zc.win_depth(c) + old;
-                                                if (d <= nb) { stage[q - b0 - lo] = std::uint8_t(c + 1); any = true; cells.put(q, WON); }
+                                                if (d <= nb) { stage[q - lo] = std::uint8_t(c + 1); any = true; cells.put(q, WON); }
                                                 else if (nb != old) cells.put(q, Zc.win_code(d - nb));
                                         } else if (Zc.lost(c)) {
                                                 int const d = Zc.loss_depth(c) + old;
-                                                if (d < nb) { stage[q - b0 - lo] = std::uint8_t(c + 1); any = true; cells.put(q, LOST); }
+                                                if (d < nb) { stage[q - lo] = std::uint8_t(c + 1); any = true; cells.put(q, LOST); }
                                                 else if (nb != old) cells.put(q, Zc.loss_code(d - nb));
                                         } else if (X && (c == WIN_LATER || c == LOSS_LATER)) {
-                                                std::uint16_t const v = exits_value(pos(q));
+                                                std::uint16_t const v = exits_value(t.at(q));
                                                 int const d = plies(v);
                                                 bool const fits = is_win(v) ? d - nb >= 1 && d - nb <= Zc.max_win : d >= nb && d - nb <= Zc.max_loss;
                                                 if (fits) cells.put(q, is_win(v) ? Zc.win_code(d - nb) : Zc.loss_code(d - nb));
@@ -1907,22 +1959,21 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         std::uint64_t undecided[2] = { P, P };
         std::uint64_t wins_into[2] = { 0, 0 };
         int forward_sweeps = 0, ply = 0, idle = 0;
-        for (;; ++ply) {
-                if (ord ? ply > max_depth.load() + 2 : idle == 2) break;
-                if (ord && (!in_win(ply + 1) || !in_loss(ply))) reduce(std::max(base, par ? (ply - 2) & ~1 : ply - 3));
-                int const view_col = ply % 2;                   // whose sweep this is
-                int const col = sym ? 0 : view_col, opp = sym ? 0 : 1 - view_col;       // its table, and the other view's
-                bool const loss_phase = !sym || view_col == 0, win_phase = !sym || view_col == 1;
-                std::uint64_t const base0 = std::uint64_t(col) * P;
+        // the sweep of one side at a ply: its own table, and the other side's, which its moves and unmoves lead into
+        auto const sweep = [&](Table const& own, Table const& other, int const ply) {
+                auto const& cells = own.cells;
+                bool const shared = own.same_cells(other);      // both views the same cells: a depth is acted on once
+                int const col = own.k, opp = other.k;           // the tables' own data
+                bool const loss_phase = !shared || own.stm == 0, win_phase = !shared || own.stm == 1;
                 // this sweep's own losses and wins: parity one depth each, else both p - 1 and p; unordered the fresh codes
-                int const de = view_col ? ply - 1 : ply, dw = view_col ? ply : ply - 1;
+                int const de = own.stm ? ply - 1 : ply, dw = own.stm ? ply : ply - 1;
                 int const de1 = par ? de : ply - 1, de2 = par ? de : ply, dw1 = par ? dw : ply - 1, dw2 = par ? dw : ply;
                 auto const lcode = [&](int d) { return d >= 0 && in_loss(d) ? loss_code(d) : UNKNOWN; };
                 auto const wcode = [&](int d) { return d >= 1 && in_win(d) ? win_code(d) : UNKNOWN; };
                 std::uint8_t const cl = ord ? lcode(de1) : FRESH_LOSS, cl2 = ord ? lcode(de2) : FRESH_LOSS,
                                    cw = ord ? wcode(dw1) : FRESH_WIN, cw2 = ord ? wcode(dw2) : FRESH_WIN;
                 bool const has_w = cw != UNKNOWN, has_w2 = cw2 != UNKNOWN;
-                bool const has_w_any = !sym || has_w;          // (two tables: as before, whatever the codes are)
+                bool const has_w_any = !shared || has_w;       // (two tables: whatever the codes are)
                 bool const read_snap = X && win_phase && ((has_w && snap_has[col][std::size_t(dw1 % 256)] != 0) || (has_w2 && snap_has[col][std::size_t(dw2 % 256)] != 0));
                 Dir const dir = dir_next[col];
                 std::uint64_t F = wins_into[col];
@@ -1952,37 +2003,37 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         bool const wins_met = mark || !ord || (sb && !par);
                         std::uint8_t const k_un = fwd ? UNKNOWN : CHANGED, k_pw = sb ? PAWN_WIN : CHANGED,
                                            k_cw = wins_met ? cw : CHANGED, k_cw2 = wins_met ? cw2 : CHANGED;
-                        // one table: White's sweep meets the candidates and the losses, Black's the wins; a code that no cell
-                        // holds fills the rest
+                        // the same cells: White's sweep meets the candidates and the losses, Black's the wins; a code that
+                        // no cell acts on fills the rest
                         std::uint8_t const no = eng::NONE, s_cw = wins_met && has_w ? cw : no;
-                        std::array<std::uint8_t, 8> const codes = !sym ? std::array<std::uint8_t, 8>{ CHANGED, k_un, cl, cl2, k_cw, k_cw2, k_pw, CHANGED }
+                        std::array<std::uint8_t, 8> const codes = !shared ? std::array<std::uint8_t, 8>{ CHANGED, k_un, cl, cl2, k_cw, k_cw2, k_pw, CHANGED }
                                                                 : loss_phase ? std::array<std::uint8_t, 8>{ CHANGED, k_un, cl, cl2, CHANGED, CHANGED, CHANGED, CHANGED }
                                                                 : std::array<std::uint8_t, 8>{ s_cw, s_cw, s_cw, s_cw, s_cw, s_cw, sb ? PAWN_WIN : s_cw, s_cw };
                         bool any = false;
                         auto const handle = [&](std::uint64_t q) {
                                 std::uint8_t c = cells.get(q);
-                                if (c == CHANGED) { if (loss_phase) { any = true; check_loss(q, ply); } }
-                                else if (c == UNKNOWN) { if (fwd && check_loss(q, ply)) any = true; }
+                                if (c == CHANGED) { if (loss_phase) { any = true; check_loss(own, other, q, ply); } }
+                                else if (c == UNKNOWN) { if (fwd && check_loss(own, other, q, ply)) any = true; }
                                 else if (loss_phase && (c == cl || c == cl2)) {
                                         any = true;
                                         if (!ord) cells.put(q, LOST);
-                                        mark_wins(view(q), ord ? loss_depth(c) : 0);
+                                        mark_wins(other, own.position(q), ord ? loss_depth(c) : 0);
                                 } else if (win_phase && has_w_any && (c == cw || c == cw2)) {
                                         any = true;
                                         if (!ord) cells.put(q, WON);
-                                        else if (sb && !par && has_w && c == cw2 && sbuf[q - base0 - lo] == dw1) cells.put(q, cw);
-                                        if (mark) retro(view(q), set_changed);
+                                        else if (sb && !par && has_w && c == cw2 && sbuf[q - lo] == dw1) cells.put(q, cw);
+                                        if (mark) retro(own.position(q), [&](std::uint64_t u) { set_changed(other, u); });
                                 } else if (win_phase && sb && c == PAWN_WIN) {
-                                        int const d = sbuf[q - base0 - lo];
+                                        int const d = sbuf[q - lo];
                                         if (d != dw1 && d != dw2) return;
                                         any = true;
                                         cells.put(q, d == dw1 ? cw : cw2);                      // final now
-                                        if (mark) retro(view(q), set_changed);
+                                        if (mark) retro(own.position(q), [&](std::uint64_t u) { set_changed(other, u); });
                                 }
                         };
                         wins_written = 0;
                         std::uint64_t und = 0;
-                        cells.scan(col, lo, hi, codes, UNKNOWN, CHANGED, und, handle);
+                        cells.scan(lo, hi, codes, UNKNOWN, CHANGED, und, handle);
                         undecided_now.fetch_add(und, std::memory_order_relaxed);
                         wins_now.fetch_add(wins_written, std::memory_order_relaxed);
                         if (any) work.store(true, std::memory_order_relaxed);
@@ -1990,6 +2041,13 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 undecided[col] = undecided_now.load();
                 wins_into[opp] = wins_now.load();
                 idle = work.load() ? 0 : idle + 1;
+        };
+        // the driver: the plies in turn, the sweep of the side ply mod 2 (White's at the even plies), its moves and
+        // unmoves leading into the other side's table
+        for (;; ++ply) {
+                if (ord ? ply > max_depth.load() + 2 : idle == 2) break;
+                if (ord && (!in_win(ply + 1) || !in_loss(ply))) reduce(std::max(base, par ? (ply - 2) & ~1 : ply - 3));
+                sweep(table[std::size_t(ply % 2)], table[std::size_t(1 - ply % 2)], ply);
         }
         double const t_sweeps = seconds_since(t1);
 
@@ -1997,9 +2055,10 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         // has it. Unordered: no depths (placeholders until the wdl target writes wdl files only)
         auto const t3 = std::chrono::steady_clock::now();
         std::atomic<std::uint64_t> left{ 0 };
-        for (int col = 0; col < ncol; ++col)
-                for_blocks(policy, P, [&](std::uint64_t lo, std::uint64_t hi) {
-                        std::uint64_t const b0 = std::uint64_t(col) * P;
+        for (int stm = 0; stm < n_tables; ++stm)
+                for_blocks(policy, P, [&, stm](std::uint64_t lo, std::uint64_t hi) {
+                        Table const& t = table[std::size_t(stm)];
+                        int const col = t.k;
                         std::array<std::uint16_t, block_size> old{};
                         bool any_old = false;
                         for (auto const& sn : snaps) {
@@ -2018,25 +2077,25 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 }
                                 any_old = true;
                         }
-                        for (std::uint64_t q = b0 + lo; q < b0 + hi; ++q) {
-                                std::uint8_t const c = cells.get(q);
+                        for (std::uint64_t q = lo; q < hi; ++q) {
+                                std::uint8_t const c = t[q];
                                 std::uint16_t v = 0;
                                 if (!ord) {
                                         if (c == WON) v = win(1);
                                         else if (c == LOST) v = loss(2);
                                         else if (c == FRESH_WIN || c == FRESH_LOSS || c == CHANGED) left.fetch_add(1, std::memory_order_relaxed);
                                 } else if (c == WON || c == LOST) {
-                                        v = any_old ? old[q - b0 - lo] : 0;
+                                        v = any_old ? old[q - lo] : 0;
                                         if (v == 0) left.fetch_add(1, std::memory_order_relaxed);
                                 } else if (c == PAWN_WIN || c == WIN_LATER || c == LOSS_LATER || c == CHANGED) left.fetch_add(1, std::memory_order_relaxed);
                                 else if (Z.won(c)) v = win(Z.win_depth(c) + base);
                                 else if (Z.lost(c)) v = loss(Z.loss_depth(c) + base);
-                                if (v != 0) sink.put(col, q % P, pos(q), v);
+                                if (v != 0) sink.put(t.stm, q, t.at(q), v);
                         }
                 });
         if (left.load() != 0) { std::cerr << "engine: " << left.load() << " positions left undecided or without a value" << std::endl; std::abort(); }
         g_stats.rounds += seconds_since(t1);
-        std::cout << "engine steps (" << Cells::bits << " bits, " << (sym ? "one table" : "two tables") << ", table " << cells.bytes() << " bytes): sweeps " << t_sweeps << " s (" << ply << " plies, "
+        std::cout << "engine steps (" << Cells::bits << " bits, " << (n_tables == 1 ? "one table" : "two tables") << ", table " << store.bytes() << " bytes): sweeps " << t_sweeps << " s (" << ply << " plies, "
                   << forward_sweeps << " forward, " << snaps.size() << " reductions " << t_reduce << " s), output " << seconds_since(t3)
                   << " s, snapshot " << snap_bytes.load() << " bytes" << std::endl;
 }

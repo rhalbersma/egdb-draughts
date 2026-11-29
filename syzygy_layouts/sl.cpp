@@ -21,10 +21,12 @@
 #include <chrono>
 #include <filesystem>
 #include <iostream>
+#include <list>
 #include <map>
 #include <mutex>
 #include <random>
 #include <thread>
+#include <unordered_map>
 #include <zstd.h>
 
 extern "C" unsigned tb_probe_wdl_impl(std::uint64_t white, std::uint64_t black, std::uint64_t kings, std::uint64_t queens, std::uint64_t rooks,
@@ -570,6 +572,150 @@ int trace(char const* tbdir, std::string const& positions, std::string const& ou
 
 int hook(void* ext, std::uint64_t idx) { Table const& T = *static_cast<Table const*>(ext); return T.fn(T, idx); }
 
+// ---- experiment: blocks reached through a directory, as a cache of copied blocks would reach them (SL_ARENA=2m).
+// Every data block is copied once more into a second region of slots; a lookup finds its block's number (its place
+// in the first region), asks the directory for the slot and decodes there.
+//   SL_DIR=dense          a u32 slot per block number; the slots in random order
+//   SL_DIR=w1 .. w16      set-associative: a set of that many u64 tags, the slot is implied by set and way. Twice as
+//                         many slots as blocks; a block whose set is full is not placed and is read in the first region
+//   SL_DIR_SPREAD=k       the directory's entries k times as far apart, to give it the footprint of a larger store
+//   SL_DIR_STAGES=4       the directory's line is asked for in a step of its own (default 3: read in the first step)
+//   SL_CACHESIM=1         no timing: the block sequence replayed against caches smaller than the set
+inline std::uint64_t mix64(std::uint64_t x) { x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33; x *= 0xc4ceb9fe1a85ec53ULL; x ^= x >> 33; return x; }
+inline std::uint64_t mulhi(std::uint64_t a, std::uint64_t b) { return std::uint64_t((static_cast<unsigned __int128>(a) * b) >> 64); }
+
+template<class T> T* huge_alloc(std::size_t bytes)
+{
+        constexpr std::size_t HUGE = std::size_t(1) << 21;
+        std::size_t const span = xstd::align_up(bytes, HUGE);
+        void* const m = ::mmap(nullptr, span + HUGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (m == MAP_FAILED) { std::cerr << "huge_alloc: mmap failed" << std::endl; std::exit(1); }
+        std::uint8_t* const p = xstd::align_up(static_cast<std::uint8_t*>(m), HUGE);
+        ::madvise(p, span, MADV_HUGEPAGE);
+        return reinterpret_cast<T*>(p);
+}
+
+struct Directory {
+        int ways = -1;                                          // -1: none, 0: dense
+        std::size_t spread = 1, sets = 0, stride = 0, bytes = 0;
+        std::uint8_t const* direct = nullptr;
+        std::uint8_t* slots = nullptr;
+        std::size_t slot_bytes = 0;
+        std::uint8_t* tags = nullptr;
+        std::uint32_t* dense = nullptr;
+        std::uint64_t blocks = 0, placed = 0;
+
+        std::uint64_t const* set_at(std::size_t set) const { return reinterpret_cast<std::uint64_t const*>(tags + set * stride); }
+        void ask(std::uint64_t id) const
+        {
+                if (ways == 0) { _mm_prefetch(reinterpret_cast<char const*>(dense + id * spread), _MM_HINT_T0); return; }
+                char const* const t = reinterpret_cast<char const*>(set_at(mulhi(mix64(id), sets)));
+                _mm_prefetch(t, _MM_HINT_T0);
+                if (ways > 8) _mm_prefetch(t + 64, _MM_HINT_T0);
+        }
+        std::uint8_t const* resolve(std::uint64_t id) const
+        {
+                if (ways == 0) return slots + std::size_t(dense[id * spread]) * 4096;
+                std::size_t const set = mulhi(mix64(id), sets);
+                std::uint64_t const* const t = set_at(set);
+                std::uint64_t const tag = id + 1;
+                int w = -1;
+                if (ways >= 4) {
+                        __m256i const q = _mm256_set1_epi64x(static_cast<long long>(tag));
+                        for (int v = 0; v < ways; v += 4) {
+                                int const m = _mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(q, _mm256_load_si256(reinterpret_cast<__m256i const*>(t + v)))));
+                                if (m) { w = v + __builtin_ctz(unsigned(m)); break; }
+                        }
+                } else
+                        for (int v = 0; v < ways; ++v) if (t[v] == tag) { w = v; break; }
+                return w < 0 ? direct + id * 4096 : slots + (set * std::size_t(ways) + std::size_t(w)) * 4096;
+        }
+        bool in_slots(std::uint8_t const* p) const { return p >= slots && p < slots + slot_bytes; }
+};
+
+Directory make_directory(std::vector<Table> const& tables)
+{
+        Directory D;
+        char const* const e = std::getenv("SL_DIR");
+        if (!e) return D;
+        Arena const& A = arena();
+        if (A.mode != 2) { std::cerr << "SL_DIR needs SL_ARENA=2m" << std::endl; std::exit(1); }
+        D.ways = std::string(e) == "dense" ? 0 : std::atoi(e + 1);
+        D.spread = std::getenv("SL_DIR_SPREAD") ? std::size_t(std::atoi(std::getenv("SL_DIR_SPREAD"))) : 1;
+        D.direct = A.base;
+        std::vector<std::uint64_t> ids;
+        for (Table const& T : tables)
+                if (T.dat) for (std::uint32_t b = 0; b < T.num_pages; ++b) ids.push_back(std::uint64_t(T.dat - A.base) / 4096 + b);
+        D.blocks = ids.size();
+        std::mt19937_64 rng(5);
+        std::shuffle(ids.begin(), ids.end(), rng);
+        std::size_t const slots = D.ways == 0 ? ids.size() : xstd::align_up(2 * ids.size(), std::size_t(D.ways));
+        D.slot_bytes = slots * 4096;
+        D.slots = huge_alloc<std::uint8_t>(D.slot_bytes + 4096);
+        if (D.ways == 0) {
+                D.bytes = (A.used / 4096) * D.spread * 4;
+                D.dense = huge_alloc<std::uint32_t>(D.bytes);
+                for (std::size_t s = 0; s < ids.size(); ++s) { D.dense[ids[s] * D.spread] = std::uint32_t(s); std::memcpy(D.slots + s * 4096, D.direct + ids[s] * 4096, 4096); }
+                D.placed = D.blocks;
+        } else {
+                D.sets = slots / std::size_t(D.ways);
+                D.stride = std::size_t(D.ways) * 8 * D.spread;
+                D.bytes = D.sets * D.stride;
+                D.tags = huge_alloc<std::uint8_t>(D.bytes);
+                for (std::uint64_t id : ids) {
+                        std::size_t const set = mulhi(mix64(id), D.sets);
+                        std::uint64_t* const t = const_cast<std::uint64_t*>(D.set_at(set));
+                        for (int w = 0; w < D.ways; ++w)
+                                if (t[w] == 0) { t[w] = id + 1; std::memcpy(D.slots + (set * std::size_t(D.ways) + std::size_t(w)) * 4096, D.direct + id * 4096, 4096); ++D.placed; break; }
+                }
+        }
+        std::cerr << "directory " << e << " spread " << D.spread << ": " << D.blocks << " blocks, " << D.placed << " placed, " << slots << " slots, directory " << double(D.bytes) / 1048576.0 << " MiB" << std::endl;
+        return D;
+}
+
+// the block sequence against caches of 1/2 .. 1/64 of the distinct blocks: the share of accesses that miss, counted
+// over the second half of the sequence (the first half fills the cache). Least recently used within a set.
+void cachesim(std::vector<std::uint64_t> const& seq, std::string const& tname)
+{
+        std::vector<std::uint64_t> d = seq;
+        std::sort(d.begin(), d.end());
+        std::size_t const distinct = std::size_t(std::unique(d.begin(), d.end()) - d.begin());
+        std::cout << "# " << tname << ": " << seq.size() << " accesses, " << distinct << " distinct blocks\n# trace,capacity_share,capacity_blocks,hash,ways,miss_share" << std::endl;
+        for (std::size_t frac : { 2, 4, 8, 16, 64 }) {
+                std::size_t const cap = (distinct / frac) & ~std::size_t(15);
+                {       // fully associative
+                        std::list<std::uint64_t> lru;
+                        std::unordered_map<std::uint64_t, std::list<std::uint64_t>::iterator> at;
+                        std::uint64_t miss = 0;
+                        for (std::size_t k = 0; k < seq.size(); ++k) {
+                                auto const it = at.find(seq[k]);
+                                if (it != at.end()) { lru.splice(lru.begin(), lru, it->second); continue; }
+                                miss += k >= seq.size() / 2;
+                                if (lru.size() == cap) { at.erase(lru.back()); lru.pop_back(); }
+                                lru.push_front(seq[k]); at[seq[k]] = lru.begin();
+                        }
+                        std::cout << tname << ",1/" << frac << ',' << cap << ",none,all," << double(miss) / double(seq.size() - seq.size() / 2) << std::endl;
+                }
+                for (char const* hash : { "low", "fib", "mix" })
+                        for (std::size_t ways : { 1, 2, 4, 8, 16 }) {
+                                std::size_t const sets = cap / ways;
+                                std::vector<std::uint64_t> tag(cap, 0), stamp(cap, 0);
+                                std::uint64_t miss = 0;
+                                for (std::size_t k = 0; k < seq.size(); ++k) {
+                                        std::uint64_t const id = seq[k];
+                                        std::size_t const set = hash[0] == 'l' ? id % sets : hash[0] == 'f' ? mulhi(id * 0x9E3779B97F4A7C15ULL, sets) : mulhi(mix64(id), sets);
+                                        std::uint64_t* const t = &tag[set * ways];
+                                        std::uint64_t* const st = &stamp[set * ways];
+                                        std::size_t hit = ways, old = 0;
+                                        for (std::size_t w = 0; w < ways; ++w) { if (t[w] == id + 1) hit = w; if (st[w] < st[old]) old = w; }
+                                        if (hit == ways) { miss += k >= seq.size() / 2; hit = old; t[hit] = id + 1; }
+                                        st[hit] = k + 1;
+                                }
+                                std::cout << tname << ",1/" << frac << ',' << cap << ',' << hash << ',' << ways << ',' << double(miss) / double(seq.size() - seq.size() / 2) << std::endl;
+                        }
+        }
+}
+
 int bench(char const* tbdir, std::string const& outdir, std::string const& vname, std::string const& mode, int threads, std::uint64_t probes, bool cold)
 {
         int const n = open_tables(tbdir);
@@ -613,6 +759,20 @@ int bench(char const* tbdir, std::string const& outdir, std::string const& vname
                 if (positions) { Rec const& x = recs[k]; return tb_probe_wdl_impl(x.w, x.b, x.k, x.q, x.r, x.bi, x.n, x.p, 0, x.turn); }
                 return std::uint64_t(lookup(ps[k].sub, ps[k].idx));
         };
+        Directory const D = ref ? Directory{} : make_directory(tables);
+        int const dir_stages = std::getenv("SL_DIR_STAGES") ? std::atoi(std::getenv("SL_DIR_STAGES")) : 3;
+        std::atomic<std::uint64_t> dir_missed{ 0 };
+        if (std::getenv("SL_CACHESIM") && !ref && !positions) {
+                std::vector<std::uint64_t> seq, first(tables.size(), 0);
+                for (std::size_t i = 1; i < tables.size(); ++i) first[i] = first[i - 1] + tables[i - 1].num_pages;
+                for (Probe const& p : ps) {
+                        Table const& T = tables[p.sub];
+                        std::uint32_t t;
+                        if (T.dat) seq.push_back(first[p.sub] + std::uint64_t(find_page(T, p.idx, t) - T.dat) / 4096);
+                }
+                cachesim(seq, mode.rfind("trace:", 0) == 0 ? "game" : mode);
+                return 0;
+        }
         std::size_t const batch = std::getenv("SL_BATCH") ? std::min<std::size_t>(64, std::size_t(std::atoi(std::getenv("SL_BATCH")))) : 0;
         int const steps = std::getenv("SL_STEPS") ? std::atoi(std::getenv("SL_STEPS")) : 3;
         std::atomic<std::uint64_t> batch_sum{ 0 };
@@ -639,9 +799,28 @@ int bench(char const* tbdir, std::string const& outdir, std::string const& vname
                                         // SL_BATCH=n: n lookups at a time, step by step (SL_STEPS=2: prep, then locate and read
                                         // together; 3: prep, locate, read)
                                         Token tok[64];
+                                        std::uint64_t id[64], missed = 0;
                                         for (std::size_t k = 0; k < per; k += batch) {
                                                 std::size_t const m = std::min<std::size_t>(batch, per - k);
-                                                for (std::size_t i = 0; i < m; ++i) { Probe const& p = ps[lo + k + i]; tables[p.sub].prep(tables[p.sub], p.idx, tok[i]); }
+                                                if (D.ways < 0)
+                                                        for (std::size_t i = 0; i < m; ++i) { Probe const& p = ps[lo + k + i]; tables[p.sub].prep(tables[p.sub], p.idx, tok[i]); }
+                                                else {
+                                                        // the index searches give the block's number; the directory gives its slot
+                                                        auto const slot = [&](std::size_t i) {
+                                                                tok[i].page = D.resolve(id[i]);
+                                                                missed += !D.in_slots(tok[i].page);
+                                                                _mm_prefetch(reinterpret_cast<char const*>(tok[i].page), _MM_HINT_T0);
+                                                                _mm_prefetch(reinterpret_cast<char const*>(tok[i].page + 64), _MM_HINT_T0);
+                                                        };
+                                                        for (std::size_t i = 0; i < m; ++i) {
+                                                                Probe const& p = ps[lo + k + i];
+                                                                Table const& T = tables[p.sub];
+                                                                if (!T.dat) continue;
+                                                                id[i] = std::uint64_t(find_page(T, p.idx, tok[i].t) - D.direct) / 4096;
+                                                                if (dir_stages == 4) D.ask(id[i]); else slot(i);
+                                                        }
+                                                        if (dir_stages == 4) for (std::size_t i = 0; i < m; ++i) if (tables[ps[lo + k + i].sub].dat) slot(i);
+                                                }
                                                 if (steps == 3) for (std::size_t i = 0; i < m; ++i) { Probe const& p = ps[lo + k + i]; tables[p.sub].locate(tables[p.sub], tok[i]); }
                                                 for (std::size_t i = 0; i < m; ++i) {
                                                         Probe const& p = ps[lo + k + i];
@@ -650,6 +829,7 @@ int bench(char const* tbdir, std::string const& outdir, std::string const& vname
                                                 }
                                         }
                                         batch_sum += acc;
+                                        dir_missed += missed;
                                 } else
                                         for (std::size_t k = 0; k < per; ++k) acc += one(lo + k);
                                 sums[std::size_t(t)] = acc;
@@ -678,6 +858,7 @@ int bench(char const* tbdir, std::string const& outdir, std::string const& vname
         timed_mean /= double(all.size());
         if (cold) mean_ns = timed_mean;
         arena_report();
+        if (D.ways > 0) std::cerr << "directory: " << double(dir_missed.load()) / double(2 * per * std::size_t(threads)) << " of the lookups not in a slot" << std::endl;
         std::uint64_t sum = 0;
         for (std::uint64_t s : sums) sum += s;
         if (batch > 0 && !positions && !ref && !cold && batch_sum.load() != 2 * sum) std::cerr << "BATCH DIFFERS: " << batch_sum.load() << " against twice " << sum << std::endl;

@@ -370,7 +370,8 @@ def simulate(plan, ms, inside, cores, canon=lambda m: m, weight=lambda m: 1.0, r
     budget = ram or float('inf')
     claim = claim or (lambda m, g: min(g * cost, budget) if ram else 0.0)
     phys = physical or cores
-    rate = (phys + smt_gain * (cores - phys)) / cores if cores > phys else 1.0     # one hardware thread's share of a core
+    def rate(used):                                             # a hardware thread's share of a core, `used` of them busy
+        return (phys + smt_gain * (used - phys)) / used if used > phys else 1.0
 
     def threads(m, g):
         if m in critical or not ram:
@@ -403,7 +404,7 @@ def simulate(plan, ms, inside, cores, canon=lambda m: m, weight=lambda m: 1.0, r
                 continue
             if t <= free_t and c <= free_m:
                 free_t -= t; free_m -= c
-                d = w / (speedup(t, serial) * rate)
+                d = w / (speedup(t, serial) * rate(cores - free_t))     # the share when it starts (not revised later)
                 busy += d * t
                 n += 1
                 heapq.heappush(running, (now + d, n, m, k, t, c))
@@ -676,6 +677,7 @@ def estimate(a, b, board, ms, plan, positions, canon, refine, max_pos, cost, sid
             cpu += span_m
             path_s = max(path_s, path_m)
         cpu *= n / len([x for x in metrics if x != 'convert']) if b['depth'] else 1
+        cpu_profile = cpu
         shown = ', '.join(f'{x} {profile.us(x, a.pieces):.2f}' for x in metrics)
         lev = ', '.join(f'{x} {profile.least_levels(x)}' for x in metrics if x != 'convert')
         profile_line = (f'  profile instrumented build to {profile.measured} pieces: at {a.pieces} pieces {shown} µs per position '
@@ -716,6 +718,7 @@ def estimate(a, b, board, ms, plan, positions, canon, refine, max_pos, cost, sid
         print(f'  lookups {count(look)} into other materials\' files ({bench["moves"] * (bench["captures"] + bench["promotions"]):.2f} '
               f'per position): random reads, cheap while the inputs stay in the page cache')
     if profile:
+        cpu = cpu_profile                                       # each material at its own cost, not the single --us
         print(f'  time    {t(cpu)} on {a.cores} threads{f" ({a.physical_cores} cores)" if a.physical_cores else ""}, '
               f'threads shared as the Snakefile does (each material at its own measured or extrapolated cost on one thread, '
               f'serial fraction {serial:g}' + (', conversions included' if conv else '') + f'; the longest chain on one thread {t(path_s)}); '

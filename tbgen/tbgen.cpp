@@ -10,7 +10,7 @@
 // and ctbgen on 6x6, itbgen_10x10, ctbgen_8x8), which names the top of the tree (6x6/, 8x8/, 10x10/) and which
 // `tbgen board` prints. Below, `tbgen` stands for either program. The value of
 // a position, for the side to move:
-//   0          draw (also an illegal slot)
+//   0          draw
 //   2n         win in n plies (n >= 1)
 //   2n + 1     loss in n plies (n >= 0; 0: no move)
 // 16 bits during the build; stored as one byte (see to_depth; escape tokens beyond, see g_esc): dtm self-contained (plies, the class from their parity),
@@ -993,7 +993,6 @@ void solve_group_cell8(Group const& g, DepthSink<std::uint16_t>& sink, Execution
 // (table_w, table_b), one sweep per ply over one colour (white at even plies, black at odd), the loss depth computed
 // from the successors' codes, and rtbgen's tbl dispatch on the code. The codes are rtbgenp's (his generator with pawns;
 // our men are his pawns), his names and values, in his order: wins from the bottom up, losses from the top down:
-//   ILLEGAL     0           (not used: draughts has no illegal positions)
 //   CAPT_WIN    1           (not used: a capture win has a depth here, a WIN_IN_ONE + k)
 //   PAWN_WIN    2           a man move out of the group wins and moves inside remain: a provisional win, its depth in
 //                           the snapshot (below); a faster win replaces it
@@ -3040,7 +3039,7 @@ void write_stats(std::string const& dir, Material c, MatIndex const& mi, DepthSi
                         int lw = -1, ll = -1;
                         for (std::uint64_t j = a; j < b; ++j) {
                                 std::uint16_t const v = sink.at(side, j);
-                                if (v == 0) { Pos p; d += mi.pos(j, side, p); continue; }      // a legal slot: a draw
+                                if (v == 0) { ++d; continue; }                                  // a draw
                                 int const n = std::min(plies(v), MAXP - 1);
                                 auto& h = is_win(v) ? w : l;
                                 if (int(h.size()) <= n) h.resize(std::size_t(n) + 1, 0);
@@ -3067,8 +3066,8 @@ void write_stats(std::string const& dir, Material c, MatIndex const& mi, DepthSi
                 for (int n = 0; n < MAXP; ++n) if (S.win[std::size_t(n)]) f << tm << "\twin\t" << n << "\t" << S.win[std::size_t(n)].load() << "\n";
                 for (int n = 0; n < MAXP; ++n) if (S.loss[std::size_t(n)]) f << tm << "\tloss\t" << n << "\t" << S.loss[std::size_t(n)].load() << "\n";
                 Pos p;
-                if (S.longest_win >= 0 && mi.pos(S.slot_win, side, p)) f << tm << "\tlongest win\t" << S.longest_win << "\t" << fen_of(p) << "\n";
-                if (S.longest_loss >= 0 && mi.pos(S.slot_loss, side, p)) f << tm << "\tlongest loss\t" << S.longest_loss << "\t" << fen_of(p) << "\n";
+                if (S.longest_win >= 0) { mi.pos(S.slot_win, side, p); f << tm << "\tlongest win\t" << S.longest_win << "\t" << fen_of(p) << "\n"; }
+                if (S.longest_loss >= 0) { mi.pos(S.slot_loss, side, p); f << tm << "\tlongest loss\t" << S.longest_loss << "\t" << fen_of(p) << "\n"; }
         }
 }
 
@@ -3198,12 +3197,86 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
 
 // ---------------------------------------------------------------- checks
 
+// A side never gains pieces, so a material with more pieces on a side than that side's men in the start position (6 on
+// 6x6) cannot arise in a game: those are no jobs. EGDB_SIDE_MAX=k sets another limit (the Snakefile's side_max).
+int side_max()
+{
+        static int const k = std::getenv("EGDB_SIDE_MAX") ? std::atoi(std::getenv("EGDB_SIDE_MAX")) : start_men();
+        return k;
+}
+
 std::vector<Material> stored_materials_up_to(int n)
 {
         std::vector<Material> out;
         for (Material const c : materials_up_to(n))
-                if (stored(c)) out.push_back(c);
+                if (stored(c) && c.wp() <= side_max() && c.bp() <= side_max()) out.push_back(c);
         return out;
+}
+
+// plan: the jobs of a run to n pieces and what they keep on disk, counted in positions (a depth file holds one byte per
+// position before compression, a wdl file two bits). A material's build files are read only in pass 0 of the builds
+// that one capture or promotion leads from, so they can go once the last of those has run. Printed as comments:
+//   the jobs and their positions
+//   the positions alive at the peak when the materials are built one after the other, in the order of the list and
+//   when the next material is always the one that leaves the fewest positions alive; and the floor, the largest
+//   material with everything it reads
+void print_plan(std::vector<Material> const& mats)
+{
+        std::map<Material, std::uint64_t> size;
+        std::map<Material, std::vector<Material>> reads, readers;
+        for (Material const c : mats) size[c] = 2 * mat_index(c).size;
+        for (Material const c : mats)
+                for (Material const m : successors_of(c))
+                        if (size.contains(m)) { reads[c].push_back(m); readers[m].push_back(c); }
+        std::cout << "#material\tper_side\tpositions\tgroups\tmax_group\trung0_mb\trung1_mb\treads\tread_by\n";
+        std::uint64_t total = 0, floor = 0;
+        Material at_floor{};
+        for (Material const c : mats) {
+                MemoryNeed const m = memory_need(c);
+                std::cout << c.name() << '\t' << m.slots << '\t' << m.positions << '\t' << m.groups << '\t' << m.max_group << '\t' << to_mb(m.rung0) << '\t' << to_mb(m.rung1)
+                          << '\t' << reads[c].size() << '\t' << readers[c].size() << '\n';
+                total += size[c];
+                std::uint64_t with = size[c];
+                for (Material const r : reads[c]) with += size[r];
+                if (with > floor) { floor = with; at_floor = c; }
+        }
+        // built one after the other; `next` picks among the materials whose inputs are done
+        auto const peak = [&](auto const& next) {
+                std::map<Material, std::size_t> left, pending;
+                std::vector<Material> ready;
+                for (Material const c : mats) { left[c] = readers[c].size(); pending[c] = reads[c].size(); if (reads[c].empty()) ready.push_back(c); }
+                std::uint64_t live = 0, most = 0;
+                while (!ready.empty()) {
+                        auto const it = next(ready, left);
+                        Material const c = *it;
+                        ready.erase(it);
+                        live += size[c];
+                        most = std::max(most, live);
+                        for (Material const r : reads[c]) if (--left[r] == 0) live -= size[r];
+                        if (left[c] == 0) live -= size[c];
+                        for (Material const u : readers[c]) if (--pending[u] == 0) ready.push_back(u);
+                }
+                return most;
+        };
+        std::map<Material, std::size_t> rank;
+        for (std::size_t i = 0; i < mats.size(); ++i) rank[mats[i]] = i;
+        std::uint64_t const listed = peak([&](std::vector<Material>& ready, auto&) {
+                return std::ranges::min_element(ready, {}, [&](Material c) { return std::pair(c.pieces(), rank[c]); });
+        });
+        std::uint64_t const eager = peak([&](std::vector<Material>& ready, auto& left) {
+                return std::ranges::min_element(ready, {}, [&](Material c) {
+                        double net = double(size[c]);
+                        for (Material const r : reads[c]) net -= left[r] == 1 ? 2.0 * double(size[r]) : double(size[r]) / double(left[r]);
+                        return net;
+                });
+        });
+        auto const pct = [&](std::uint64_t x) { return std::format("{} ({:.0f} %)", x, total ? 100.0 * double(x) / double(total) : 0.0); };
+        std::cout << "# jobs: " << mats.size() << " materials (at most " << side_max() << " pieces a side), " << total << " positions, both sides to move\n"
+                  << "# build files before compression: depth " << total << " bytes, wdl " << (total + 3) / 4 << " bytes\n"
+                  << "# positions alive at the peak, a material's files released after the last build that reads them:\n"
+                  << "#   by pieces, in the order of the list   " << pct(listed) << "\n"
+                  << "#   the next build the one that releases most   " << pct(eager) << "\n"
+                  << "#   floor: " << at_floor.name() << " with all it reads   " << pct(floor) << std::endl;
 }
 
 // dtm: every value equals egdb_6x6's DTM; dtc, dtz: the same wins and losses as egdb_6x6; all: every value equals its
@@ -3264,7 +3337,7 @@ bool verify_material(std::string const& dir, Material c, ExecutionPolicy const& 
                                 std::uint64_t n = 0, bs = 0;
                                 for (std::uint64_t slot = lo; slot < hi; ++slot) {
                                         Pos p;
-                                        if (!mi.pos(slot, side, p)) continue;
+                                        mi.pos(slot, side, p);
                                         bool win_ = false, draw = false;
                                         for_each_move(pad_pos(p), [&](MoveRef const& m) {
                                                 std::uint8_t const r = probe_wdl(to_move(p, m).next);
@@ -3288,7 +3361,7 @@ bool verify_material(std::string const& dir, Material c, ExecutionPolicy const& 
                         std::uint64_t n = 0, bs = 0, bw = 0;
                         for (std::uint64_t slot = lo; slot < hi; ++slot) {
                                 Pos p;
-                                if (!mi.pos(slot, side, p)) continue;
+                                mi.pos(slot, side, p);
                                 std::uint16_t const got = probe(p), sv = value_from_successors(p);
                                 if (sv != got && bs++ < 3) std::cerr << "S " << fen_of(p) << " stored " << got << " from successors " << sv << std::endl;
                                 if (probe_wdl(p) != wdl_of(got) && bw++ < 3) std::cerr << "W " << fen_of(p) << std::endl;
@@ -3372,7 +3445,7 @@ std::string show_value(std::uint16_t v)
 // The final files (as Syzygy's): per material the wdl for both sides to move, <dir>/probe/wdl/6x6/.../<wm>-<bm>-wdl-<wtm|btm>.z,
 // and the depth for one side, the one that compresses better, <dir>/probe/<metric>/...-<metric>-<wtm|btm>.z, in the
 // container of the build files (zstd blocks of 4 KiB) at zstd's level 19 (EGDB_PROBE_ZLEVEL). Don't-cares, filled with
-// the previous stored value (runs extend): illegal slots; positions where the side to move must capture (the prober
+// the previous stored value (runs extend): positions where the side to move must capture (the prober
 // searches the captures, into smaller materials); pending captures: the side to move has no capture and every move of
 // it leaves the opponent one (the prober searches its moves, one ply, into capture positions: never into another
 // pending capture, so the search ends); and in the depth file the draws (the prober reads wdl first). The depth
@@ -3720,7 +3793,7 @@ bool convert_material(std::string const& dir, Material c, int stride, ExecutionP
         std::array<std::vector<std::uint8_t>, 2> wdl;
         for (int s : { 0, 1 }) { dep[std::size_t(s)] = load_depths(mat_path(dir, c, s), size); wdl[std::size_t(s)] = load_input(mat_path(dir, c, WDL + s), wsize); }
         auto const value = [&](int s, std::uint64_t i) { return from_depth(g_metric, dep[std::size_t(s)][i], wdl_bits(wdl[std::size_t(s)].data(), i)); };
-        // don't-cares: bit 0 the wdl (illegal, must capture, pending capture), bit 1 the depth (also a draw)
+        // don't-cares: bit 0 the wdl (must capture, pending capture), bit 1 the depth (also a draw)
         std::array<std::vector<std::uint8_t>, 2> dc{ std::vector<std::uint8_t>(size), std::vector<std::uint8_t>(size) };
         std::atomic<std::uint64_t> n_capture{ 0 }, n_pending{ 0 }, n_draw{ 0 };
         for (int s : { 0, 1 })
@@ -3729,8 +3802,8 @@ bool convert_material(std::string const& dir, Material c, int stride, ExecutionP
                         for (std::uint64_t i = a; i < b; ++i) {
                                 Pos p;
                                 std::uint8_t f = 0;
-                                if (!mi.pos(i, s, p)) f = 3;
-                                else {
+                                mi.pos(i, s, p);
+                                {
                                         auto const ml = moves(p);
                                         if (!ml.empty() && is_capture(*ml.begin())) { f = 3; ++nc; }
                                         else if (g_wdl_dc == 2) {       // either: also where only the other side could capture; the rest is stored
@@ -3805,7 +3878,7 @@ bool convert_material(std::string const& dir, Material c, int stride, ExecutionP
                         for (std::uint64_t j = a; j < b; ++j) {
                                 std::uint64_t const i = j * std::uint64_t(stride);
                                 Pos p;
-                                if (!mi.pos(i, s, p)) continue;
+                                mi.pos(i, s, p);
                                 pb_nodes = 2 * pb_limit; pb_gave_up = false;
                                 std::uint16_t const want = value(s, i), got = pvalue(p);
                                 std::uint8_t const gw = pwdl(p);
@@ -4110,7 +4183,7 @@ bool pg_order(std::string const& dir, int n, ExecutionPolicy const& policy)
                         std::vector<std::uint8_t> dc(size);
                         for (std::uint64_t i = 0; i < size; ++i) {
                                 Pos p;
-                                if (!mi.pos(i, side, p)) { dc[i] = 1; continue; }
+                                mi.pos(i, side, p);
                                 auto const ml = moves(p);
                                 dc[i] = (!ml.empty() && is_capture(*ml.begin())) || pending_capture(ml);
                         }
@@ -4214,7 +4287,7 @@ bool pg_order2(std::string const& dir, int n, ExecutionPolicy const& policy)
                         std::vector<std::uint8_t> dc(size);
                         for (std::uint64_t i = 0; i < size; ++i) {
                                 Pos p;
-                                if (!mi.pos(i, side, p)) { dc[i] = 1; continue; }
+                                mi.pos(i, side, p);
                                 auto const ml = moves(p);
                                 dc[i] = (!ml.empty() && is_capture(*ml.begin())) || pending_capture(ml);
                         }
@@ -4435,13 +4508,12 @@ bool probe_bench(std::string const& dir, int n, int threads, std::uint64_t probe
         for (auto const& [m, f] : g_probe) { mats.push_back(m); total += mat_index(m).size; cum.push_back(total); }
         if (mats.empty()) { std::cerr << "no probe files in " << dir << std::endl; return false; }
         auto const draw = [&](std::mt19937_64& rng) {
-                for (;;) {
-                        std::uint64_t const r = rng() % total;
-                        std::size_t const k = std::size_t(std::ranges::upper_bound(cum, r) - cum.begin());
-                        MatIndex const& mi = mat_index(mats[k]);
-                        Pos p;
-                        if (mi.pos(rng() % mi.size, int(rng() & 1), p)) return p;
-                }
+                std::uint64_t const r = rng() % total;
+                std::size_t const k = std::size_t(std::ranges::upper_bound(cum, r) - cum.begin());
+                MatIndex const& mi = mat_index(mats[k]);
+                Pos p;
+                mi.pos(rng() % mi.size, int(rng() & 1), p);
+                return p;
         };
         // the probes of every thread, fixed before the clock starts
         auto work = std::vector<std::vector<Pos>>(std::size_t(threads));
@@ -4676,8 +4748,7 @@ int main(int argc, char* argv[])
                         else if (a[i] == "old") g_engine = false;
                         else { std::cerr << "plan n wdl|dtz|dtc|dtm [material|tempi|configuration] [bits=N] [primary=wdl] [old]" << std::endl; return 2; }
                 }
-                print_plan_header();
-                for (Material const c : stored_materials_up_to(std::stoi(a[1]))) print_plan_row(c, memory_need(c));
+                print_plan(stored_materials_up_to(std::stoi(a[1])));
                 return 0;
         }
         if (a.size() >= 7 && a.size() <= 18 && a[0] == "build" && parse_metric(a[6])) {

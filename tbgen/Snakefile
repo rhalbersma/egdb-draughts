@@ -85,6 +85,7 @@ MIRROR = 'mirror=none' not in _board
 # at most side_max pieces per side (default: a side's men in the start position, 6 on 6x6): a side never gains pieces,
 # so materials with more cannot arise in a game
 SIDE_MAX = int(config.get('side_max', next((int(x[4:]) for x in _board if x.startswith('men=')), N)))
+os.environ['EGDB_SIDE_MAX'] = str(SIDE_MAX)       # the engine's own lists (plan, pgpack, the checks) take the same limit
 
 
 def stored(m):

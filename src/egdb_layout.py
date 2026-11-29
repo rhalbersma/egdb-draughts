@@ -399,9 +399,6 @@ def main():
     ap.add_argument('--disk-mbps', type=float, help='with --builder: sequential MB/s (default by kind: hdd 150, ssd 500, '
                     'nvme 3000)')
     ap.add_argument('--tbw', type=float, help='with --builder: the SSD\'s endurance in TB written')
-    ap.add_argument('--index', choices=('disjoint', 'overlapping'), default='disjoint',
-                    help='with --builder: file slots per legal placement (disjoint, the default) or per independent '
-                         'colex ranks per colour and type, as thompson86 and tbgen index today (overlapping)')
     ap.add_argument('--levels', type=int,
                     help='with --builder: levels of a group that needs rung 3 (its per-level streams). The levels are an '
                          'outcome of the build (the longest win), not predictable: by default a range, from the most '
@@ -555,13 +552,8 @@ def estimate(a, b, board, ms, plan, positions, canon, refine, max_pos, cost):
     """space, I/O and time of the build on the machine (synthesis section 7.4)"""
     n = a.metrics if b['depth'] else 1
     legal = lambda m: positions[m] if m in positions else sum(c * board.kings(m) for c in board.cells[(m[0], m[2])].values())
-    men_sq = board.squares - board.per_row                      # a man never stands on its promotion row
 
-    def pos(m):                                                 # file slots per side to move
-        if a.index == 'disjoint':
-            return legal(m)
-        wm, wk, bm, bk = m
-        return math.comb(men_sq, wm) * math.comb(men_sq, bm) * math.comb(board.squares, wk) * math.comb(board.squares, bk)
+    pos = legal                                                 # positions per side to move: the index is perfect
     P = sum(pos(m) for m in ms)                                 # slots per side to move, stored materials
     depth = 2 * P * b['depth'] * n                              # both sides to move
     outcome = 2 * P * b['outcome'] * n                          # each metric's build writes its own (identical) outcomes
@@ -636,7 +628,7 @@ def estimate(a, b, board, ms, plan, positions, canon, refine, max_pos, cost):
           f'{size(a.ram)} RAM per group, disk {size(a.disk, False) if a.disk else "?"} at {a.disk_mbps:g} MB/s:')
     if profile:
         print(profile_line)
-    print(f'  space   ({a.index} index) files {size(files, False)} (depths {size(depth, False)}, outcomes {size(outcome, False)}), '
+    print(f'  space   files {size(files, False)} (depths {size(depth, False)}, outcomes {size(outcome, False)}), '
           f'scratch {size(scratch, False)}: {size(files + scratch, False)}'
           + (f' of {size(a.disk, False)}: {"fits" if files + scratch <= a.disk else "DOES NOT FIT"}' if a.disk else ''))
     print(f'  I/O     writes {size(writes, False)} (sequential), reads {size(reads_lo, False)} to {size(reads_hi, False)}'

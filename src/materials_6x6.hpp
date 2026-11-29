@@ -153,14 +153,10 @@ Material material_of(Pos const& p)
 constexpr bitboard DOM_WM = FULL - PROMO_WHITE;    // squares a white man may stand on (15 on 6x6)
 constexpr bitboard DOM_BM = FULL - PROMO_BLACK;    // squares a black man may stand on (15 on 6x6)
 
-// The index of a material's files. Joint (the default): the white men over the 15 squares a white man may stand on, the
-// black men over theirs that the white men leave (an offset per white-men rank), the white kings over the empty
-// squares, the black kings over what is left; every slot is a legal placement, as in egdb_6x6 (half the slots of the
-// factorised index at 6 pieces, far fewer at 12). Factorised (-DEGDB_JOINT_INDEX=0): four independent colex ranks, the
-// kings over all 18 squares; pieces may share a square, so some slots are illegal (one popcount tells them apart).
-#ifndef EGDB_JOINT_INDEX
-#define EGDB_JOINT_INDEX 1
-#endif
+// The index of a material's files, a perfect one: the white men over the squares a white man may stand on (15 on 6x6),
+// the black men over theirs that the white men leave (an offset per white-men rank), the white kings over the empty
+// squares, the black kings over what is left. Every index is a legal placement and every legal placement has one, as
+// in egdb_6x6.
 
 // Dual indexing (Lincke), EGDB_DUAL_INDEX: one side to move's positions numbered in the colour-swapped order (black men,
 // then white men over what they leave; black kings, then white kings; the men stay outermost). A move changes only the
@@ -168,17 +164,15 @@ constexpr bitboard DOM_BM = FULL - PROMO_BLACK;    // squares a black man may st
 // checks), with the White-to-move positions swapped (2) the predecessors of an unmove do (the unmoves); 0: both sides in
 // the material's order. The order holds everywhere a position meets its slot: the cells, the sinks, the build and probe
 // files, so the files stay congruent with the cells and are written as one stream. A format choice: one setting per store
-// (joint index only)
 int const g_dual_index = std::getenv("EGDB_DUAL_INDEX") ? std::atoi(std::getenv("EGDB_DUAL_INDEX")) : 0;
-constexpr bool dual_side_allowed = EGDB_JOINT_INDEX != 0;
-inline bool dual_side(int stm) { return dual_side_allowed && g_dual_index != 0 && stm == 2 - g_dual_index; }
-// The joint index's two parts also number the positions of the groups (whichever index the files use): the men index of
+inline bool dual_side(int stm) { return g_dual_index != 0 && stm == 2 - g_dual_index; }
+// The index's two parts also number the positions of the groups: the men index of
 // a configuration of the men (white men, then black men over what the white men leave) and the king index within it
 // (white kings over the free squares, black kings over what is left). Every configuration of a material leaves the same
 // number of free squares, so it holds the same number K = nk1 nk2 of king placements.
 struct MatIndex {
         Material c;
-        std::uint64_t swm, sbm, swk, sbk, size;
+        std::uint64_t swm, sbm, size = 0;                       // placements of the white men, of the black men alone; positions per side to move
         std::uint64_t nk1 = 0, nk2 = 0, men = 0;                // king placements (white, black); configurations
         std::vector<std::uint64_t> off;                         // per white-men rank: its first men index
         // the dual order (colours swapped: black men, then white men over what they leave; black kings, then white kings):
@@ -188,8 +182,7 @@ struct MatIndex {
 
         explicit MatIndex(Material m)
         :
-                c(m), swm(CC[DOM_WM.size()][std::size_t(m.wm)]), sbm(CC[DOM_BM.size()][std::size_t(m.bm)]), swk(CC[N][std::size_t(m.wk)]),
-                sbk(CC[N][std::size_t(m.bk)]), size(swm * sbm * swk * sbk)
+                c(m), swm(CC[DOM_WM.size()][std::size_t(m.wm)]), sbm(CC[DOM_BM.size()][std::size_t(m.bm)])
         {
                 int const e = N - m.wm - m.bm;
                 if (e >= m.wk + m.bk) {
@@ -210,9 +203,7 @@ struct MatIndex {
                         md += CC[(DOM_WM - unrank_in(r, m.bm, DOM_BM)).size()][std::size_t(m.wm)];
                 }
                 offd[sbm] = md;
-#if EGDB_JOINT_INDEX
                 size = men * nk1 * nk2;
-#endif
         }
 
         std::uint64_t kings() const { return nk1 * nk2; }      // K: king placements per configuration
@@ -262,31 +253,15 @@ struct MatIndex {
 
         std::uint64_t index(Pos const& p) const
         {
-#if EGDB_JOINT_INDEX
                 if (dual_side(p.stm)) return men_index_dual(p.m[0], p.m[1]) * kings() + king_index_dual(FULL - p.m[0] - p.m[1], p.k[0], p.k[1]);
                 return men_index(p.m[0], p.m[1]) * kings() + king_index(p);
-#else
-                return ((rank_in(p.m[0], DOM_WM) * sbm + rank_in(p.m[1], DOM_BM)) * swk + rank_in(p.k[0], FULL)) * sbk
-                     + rank_in(p.k[1], FULL);
-#endif
         }
 
-        // the position of a slot; false for an illegal slot (factorised: pieces sharing a square)
-        bool pos(std::uint64_t slot, int stm, Pos& p) const
+        // the position of an index
+        void pos(std::uint64_t i, int stm, Pos& p) const
         {
-                p.stm = stm;
-#if EGDB_JOINT_INDEX
-                if (dual_side(stm)) place_dual(slot / kings(), slot % kings(), stm, p);
-                else place(slot / kings(), slot % kings(), stm, p);
-                return true;
-#else
-                std::uint64_t const rbk = slot % sbk, t1 = slot / sbk, rwk = t1 % swk, t2 = t1 / swk;
-                p.m[0] = unrank_in(t2 / sbm, c.wm, DOM_WM);
-                p.m[1] = unrank_in(t2 % sbm, c.bm, DOM_BM);
-                p.k[0] = unrank_in(rwk, c.wk, FULL);
-                p.k[1] = unrank_in(rbk, c.bk, FULL);
-                return int((p.m[0] | p.m[1] | p.k[0] | p.k[1]).size()) == c.pieces();   // no two pieces on one square
-#endif
+                if (dual_side(stm)) place_dual(i / kings(), i % kings(), stm, p);
+                else place(i / kings(), i % kings(), stm, p);
         }
 };
 
@@ -801,7 +776,7 @@ public:
         V at(int side, std::uint64_t slot) const override  // un-rank the slot, then read its group
         {
                 Pos p;
-                if (!mi_.pos(slot, side, p)) return 0;                  // an illegal slot
+                mi_.pos(slot, side, p);
                 return read(side, p);
         }
 };
@@ -875,7 +850,7 @@ inline void print_plan_row(Material c, MemoryNeed const& m)
 
 inline void print_plan_header()
 {
-        std::cout << "#material\tslots\tpositions\tgroups\tmax_group\trung0_mb\trung1_mb\n";
+        std::cout << "#material\tper_side\tpositions\tgroups\tmax_group\trung0_mb\trung1_mb\n";
 }
 
 // every material with at most n pieces, both sides with a piece

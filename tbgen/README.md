@@ -27,27 +27,26 @@ of its subdivisions `6x6/np/wp-bp/` (np: the number of pieces), e.g. `6x6/06/04-
 
 | file | contents |
 |---|---|
-| `wm-bm-dtm-wtm` | one byte per slot, White to move: the unsigned depth |
-| `wm-bm-dtm-btm` | one byte per slot, Black to move: the unsigned depth |
-| `wm-bm-wdl-wtm` | two bits per slot (0 draw, 1 loss, 2 win), White to move |
-| `wm-bm-wdl-btm` | two bits per slot, Black to move |
+| `wm-bm-dtm-wtm` | one byte per position, White to move: the depth |
+| `wm-bm-dtm-btm` | one byte per position, Black to move: the depth |
+| `wm-bm-wdl-wtm` | two bits per position (0 draw, 1 loss, 2 win), White to move |
+| `wm-bm-wdl-btm` | two bits per position, Black to move |
 
 Shown for dtm; dtc and dtz alike (`dtc-wtm`, ...). These are **full results** (win, draw and loss), where
 `thompson86` stores **half results** (`dmW`, `dmL`, `isW`, `isL`). The `wdl` files carry no metric: they are
 the same for all three, so the files of each metric go into a directory of their own, `<dir>/<metric>`.
 
-The value for the side to move, in the build: 0 a draw (or an illegal slot), 2n a win in n plies, 2n + 1 a loss in n
-plies (n = 0: no move), 16 bits. **Stored: an unsigned byte, its sign in the `wdl` file** of the same side to move:
+The value for the side to move, in the build: 0 a draw, 2n a win in n plies, 2n + 1 a loss in n
+plies (n = 0: no move), 16 bits. **Stored in the build files: an unsigned byte per position**:
 
-| | byte | range in one byte |
+| | byte | reads the `wdl` file |
 |---|---|---|
-| dtm | k: a win in 2k − 1 plies, or a loss in 2k plies (0: lost in 0 plies, no move) | 509 plies of win, 510 of loss |
-| dtc, dtz | n: a win or a loss in n plies | 255 plies |
+| dtm | 0 a draw, else 1 + the plies. A win always takes an odd number of plies and a loss an even number, so the byte carries its class | no |
+| dtc, dtz | the plies of a win or a loss, 0 a draw. A goal move by the losing side can end a win on an even ply, so the sign comes from the `wdl` file of the same side to move | yes |
 
-A dtm win always takes an odd and a dtm loss an even number of plies, so dtm stores moves; in dtc and dtz a goal move
-by the losing side can end a win on an even ply, so they store plies. A draw is 0 in both files. The two-sided files
-reach the range of `thompson86`'s half results, which need no sign since each holds only wins or only losses. A depth
-probe reads the `wdl` bits too (search reads them first anyway). Exact plies either way. The three metrics are those
+Depths beyond a byte's direct range take an escape token and an extra byte. Exact plies in every metric. The probe
+files made from these for an engine are another format (see the probe format in `tbgen.cpp`: one side to move, the
+depth in moves for dtm with its class from the wdl probe file, don't-cares). The three metrics are those
 of `thompson86`:
 
 | metric | the count ends at |

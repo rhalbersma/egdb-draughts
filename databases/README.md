@@ -125,8 +125,7 @@ With `--builder` (`thompson86`, `tbgen` or `wdl`) the same command estimates the
 (`--ram`), cores (`--cores`) and their clock (`--ghz`), and the disk (`--disk`, `--disk-mbps`, `--tbw`):
 
 * **space**: the files (depth bytes per metric, the outcomes) and the scratch of the jobs side by side (the depth
-  sink's group-order files), against the disk; `--index overlapping` for the index the builders use today,
-  `disjoint` (the default) for one slot per legal position;
+  sink's group-order files), against the disk; one position per index (the builders' index is perfect);
 * **I/O**: the writes (each file once, sequentially), the reads (each build's inputs, best and worst), and for groups
   that do not fit the RAM at the builder's cost the per-level streams of rung 3 (`--levels` per group); the disk time
   at `--disk-mbps`, and the writes against `--tbw`;
@@ -134,7 +133,7 @@ With `--builder` (`thompson86`, `tbgen` or `wdl`) the same command estimates the
   tbgen 0.68 µs, WDL 0.52 µs at 2.1 GHz) scaled by `--ghz`, or `--us` measured on the target board; with the disk
   time overlapped or added.
 
-On 6×6 the estimate matches the builds: tbgen, three metrics, 404 MB of files with `--index overlapping` (the
+On 6×6 the estimate matches the builds: tbgen, three metrics, 404 MB of files with the earlier, overlapping index (the
 configure step's figure), about 10 s per metric on 4 cores (measured: 11.8 s for dtm). For larger boards the 6×6 cost
 is a floor (longer rays, flying kings, inputs out of the page cache): Gilbert's 2009 build ran at 5.06 µs per position
 on 2.4 GHz cores, and with that `--us` the estimate gives about 114 days on 10 cores, for his 2.65 CPU-years.

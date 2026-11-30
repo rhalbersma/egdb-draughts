@@ -20,68 +20,75 @@ passes.
 | losses | candidates checked forward (1996 style: masked late) | `rtbgen`'s `check_loss` on every predecessor of a new win |
 | outcomes, a by-product | half: `isW-wtm`, `isL-btm`, one bit per position | full: `wdl-wtm`, `wdl-btm`, two bits per position |
 
-## The pipeline: tbgen, then tbver
+## The pipeline: tbgen, then tbver (layout A)
 
 As Ronald's `rtbgen` and `rtbver`, two programs; the Snakefile runs both in one run, two jobs per material, `gen_<m>`
-and `ver_<m>`:
+and `ver_<m>`, interleaved: a material's ver is scheduled as soon as its probe files exist, next to the other gens.
 
-* **`tbgen`** (`itbgen`, `ctbgen`) builds one material per call, in the order of captures and promotions. It writes the material's **tmp files** (zstd level 3), which the builds of the materials
-  that lead into it read, and then, from the values still in memory, its **probe file** (RePair), which the search
-  reads. No checks inside.
+* **`tbgen`** (`itbgen`, `ctbgen`) builds one material per call, in the order of captures and promotions. It solves
+  the material in memory, reading the materials its moves lead into from their `.dtm` probe files (pass 0 and the
+  exits), and at the end writes, from the values still in memory, its two **probe files**, which the search reads. No
+  checks inside, and no other files.
 * **`tbver`** (`itbver`, `ctbver`, built from the same source with `-DEGDB_TBVER=1`) verifies one material's probe
-  file, once the material and those its moves lead into are built (`ver=0` skips it): it rebuilds the material's values from the probe file alone,
-  reading the other materials from their tmp files, checks every position of both sides against its moves and
-  against the stored outcome, and compares the rebuilt table with the material's own tmp file, position by position
-  (dtm). A material's ver runs after those of the materials its moves lead into, so every tmp file it reads was itself
-  found equal to a probe file that passed its ver.
+  files (`ver=0` skips it): it rebuilds the material's values from its own `.dtm` file, reading the other materials
+  from their `.dtm` files, checks every position of both sides against its moves, and checks that the `.wdl` file
+  holds the outcome of the `.dtm` value at every stored position. A table of distances that agrees with every move is
+  the table: a draw stored as a win, or a win one ply too long, contradicts some position's moves.
 
-The tree of a store, per metric (`<dir>/<metric>/`; the wdl target in `<dir>/wdl/`):
+A store is `<data>/<rules>/<board>` (e.g. `data/international/6x6`), flat:
 
 | path | contents |
 |---|---|
-| `<np>/<wp-bp>/<wm-bm>.egdb` | the probe file, one per material: the result |
-| `tmp/<np>/<wp-bp>/<wm-bm>-<kind>-<side>.z` | the tmp files, temporary: removed once every job that reads them is done (the gen and ver jobs of the materials that lead into it, and its own ver; `keep=1` keeps them). Nothing else is in `tmp/`: it can be deleted whole after a run |
-| `log/gen/<np>/<wp-bp>/<wm-bm>.log` | the gen job's log, and with `stats` its `<wm-bm>.stats` |
-| `log/ver/<np>/<wp-bp>/<wm-bm>.log`, `.ok` | the ver job's log, and its marker once the probe file passed |
+| `dtm/<name>.dtm` | the dtm of each side to move: the result |
+| `wdl/<name>.wdl` | the outcome of each side to move, from the same values |
+| `log/gen/<name>.log` | the gen job's log, and with `stats=1` its `<name>.stats` |
+| `log/ver/<name>.log`, `<name>.ok` | the ver job's log, and its marker once the probe files passed |
 
-A material is named wp-bp-wm-bm (white pieces, black pieces, white men, black men, two digits each), np is its number
-of pieces, e.g. `dtm/06/04-02/02-01.egdb` and `dtm/tmp/06/04-02/02-01-dtm-wtm.z`. The tmp files per material:
+A material is named `<np>-<wp>-<bp>-<wm>-<bm>` (pieces, white pieces, black pieces, white men, black men, two digits
+each), e.g. `dtm/12-06-06-03-03.dtm`. Nothing else is written: no files pass between the jobs other than the probe
+files. A gen needs the `.dtm` files of the materials its moves lead into (and those need theirs, so every material a
+lookup can reach is there); a ver needs its material's `.dtm` and `.wdl` and the same `.dtm` files.
 
-| file | contents |
+**The probe files.** Both are in the file format of [`syzygy_layouts`](../syzygy_layouts/): a RePair grammar over 4 KiB pages,
+12-bit symbols, Huffman codes on the pages of the `.dtm` and fixed 12-bit codes on those of the `.wdl`, one sub-table
+per side to move (one for a material that is its own colour mirror).
+
+| file | value per position |
 |---|---|
-| `wm-bm-<metric>-wtm` | one byte per position, White to move: the depth |
-| `wm-bm-<metric>-btm` | one byte per position, Black to move: the depth |
-| `wm-bm-wdl-wtm`, `-btm` | two bits per position (0 draw, 1 loss, 2 win): dtc, dtz and the wdl target only (their exits need only the outcome); a dtm build writes none |
+| `.dtm` | 0 a draw, else 1 + the plies. A win always takes an odd number of plies and a loss an even number, so the value carries its class |
+| `.wdl` | the outcome (0 draw, 1 loss, 2 win) |
 
-The probe file holds the outcome of both sides to move (12-bit RePair codes) and the depth of one side (Huffman codes
-on a RePair grammar; dtm in moves, its class from the outcome), the side whose sub-table is the smaller. Positions
-where the side to move must capture and pending captures are don't-cares (the prober searches them), and so are the
-draws in the depth sub-table.
+The positions where the side to move has a capture are left out (don't-cares, filled with the value before them, so
+that runs extend); nothing else is. The lookup: a position whose side to move has a capture is the best of its
+captures, into smaller materials, recursively; any other position is one read. The grammar is built in memory from
+the values in memory (`src/repair_vf.hpp`, `compress_wide_source`, as many symbols as the job's claim leaves room for;
+a pass on disk only beyond that, and the gen log says how many there were).
 
-A material that is its own colour mirror (the same men and the same kings on both sides, e.g. `06-06-03-03`) has the
-White-to-move files only: with Black to move a position is its mirror image with White to move, and every reader
-mirrors it first. Its build uses one table for both sides (dtm, the material solved whole). `EGDB_TWO_SIDED` in the
-environment keeps both sides, as earlier stores have them.
+Integrity: a CRC32C of the front part (directory, grammar, index) and of every page, checked as a page is decoded;
+the 32 spare bytes of the header hold the tag `<rules> <board> <metric>` (e.g. `international 6x6 dtm`), and every
+reader refuses a file with another tag; after the last page (written whole) come 8 bytes, the XXH64 (seed 0,
+Boost.Hash2, computed page by page) of every byte before them, the same as `xxhsum -H64` of the file without its last
+8 bytes.
+
+A material that is its own colour mirror (the same men and the same kings on both sides, e.g. `12-06-06-03-03`) has one
+sub-table per file, White to move: with Black to move a position is its mirror image with White to move, and every
+reader mirrors it first. Its build uses one table for both sides (the material solved whole). `EGDB_TWO_SIDED` in the
+environment keeps both sides.
+
+Only dtm is built for now. dtc and dtz need only the outcome of the materials their moves lead into (every move out
+of a material is a goal move there), which the `.wdl` files hold; their own probe files are not defined yet.
 
 **The pieces of a run.** `12` names every material of at most 12 pieces, `6v6` every material of at most 6 pieces
 against at most 6: `tbgen plan 6v6 dtm`, `pieces=6v6` for the Snakefile. A game that starts with 6 men a side never
 leaves 6v6: 378 materials and 63,836,439,921 positions, against 833 materials for `12`. `plan` lists the jobs with
-their positions and memory, how many materials each reads and is read by, and what stays on disk at the peak.
+their positions and memory, and how many materials each reads and is read by.
 
 These are **full results** (win, draw and loss), where `thompson86` stores **half results** (`dmW`, `dmL`, `isW`,
 `isL`).
 
-The value for the side to move, in the build: 0 a draw, 2n a win in n plies, 2n + 1 a loss in n
-plies (n = 0: no move), 16 bits. **Stored in the tmp files: an unsigned byte per position**:
-
-| | byte | reads the `wdl` file |
-|---|---|---|
-| dtm | 0 a draw, else 1 + the plies. A win always takes an odd number of plies and a loss an even number, so the byte carries its class | no |
-| dtc, dtz | the plies of a win or a loss, 0 a draw. A goal move by the losing side can end a win on an even ply, so the sign comes from the `wdl` file of the same side to move | yes |
-
-Depths beyond a byte's direct range take an escape token and an extra byte. Exact plies in every metric. The three
-metrics are those
-of `thompson86`:
+The value for the side to move, in the build: 0 a draw, 2n a win in n plies, 2n + 1 a loss in n plies (n = 0: no
+move), 16 bits; in memory one byte per position and side, the `.dtm` value (escape tokens beyond a byte's direct
+range). Exact plies in every metric. The three metrics are those of `thompson86`:
 
 | metric | the count ends at |
 |---|---|
@@ -89,16 +96,10 @@ of `thompson86`:
 | `dtc` | the end, or a capture or promotion |
 | `dtz` | the end, or a capture or man move |
 
-**WDL as a by-product.** The `wdl` files are the sign of every value, the same for all three metrics, next to the
-byte files of the same side to move (slot i in bits 2(i mod 4) of byte ⌊i / 4⌋). They are all that dtc and dtz need
-from the materials that a move leads into: every move out of a material is a goal move there, after which only the
-outcome counts. So their Snakemake rules read only the `wdl` files of the captures and promotions; dtm reads `dtm-wtm`
-and `dtm-btm`, because it needs the depths. A dtz build gives WDL and DTZ together, as the Syzygy tablebases do.
-
 ## Passes
 
-Captures and promotions (and in dtz man moves, which end the count) are looked up forward in pass 0, in finished
-files: no uncaptures. At the default granularity a dtm or dtc material is one group, with king moves and man moves
+Captures and promotions (and in dtz man moves, which end the count) are looked up forward in pass 0, in the probe files
+of finished materials: no uncaptures. At the default granularity a dtm or dtc material is one group, with king moves and man moves
 inside; a dtz material is solved one total tempo at a time (as `thompson86`'s 1996 style), with only king moves inside.
 
 * **pass 0**: every position looks up its moves out of the group. Without a move inside it is decided at once
@@ -120,35 +121,29 @@ Two ways to find the wins and losses of the previous ply, with byte-identical fi
 The losses of a round read only the wins of earlier rounds, and the wins only the losses of earlier rounds, so each
 half is one `std::for_each` over blocks of positions, `seq` or `par` (every writer writes the same value, through
 relaxed `std::atomic_ref`, the frontier bits through `fetch_or`): the files are the same either way. Before the passes
-a build opens every file it can read and fills the index memo, so the parallel passes only read those maps. Positions
+a build opens every probe file it can reach and fills the index memo, so the parallel passes only read those maps. Positions
 decided in pass 0 can have any depth; they are a frontier at their own level, and `check_loss` must not count a win
 deeper than n − 1.
 
-Disk, as rule 6: the group's arrays in RAM; finished materials read through read-only memory maps; each file written
-once, sequentially, to a temporary name and then renamed.
+Disk, as rule 6: the group's arrays in RAM; finished materials read through read-only memory maps of their probe
+files; each probe file written once, sequentially, under another name and then renamed.
 
 ## The generic engine (the default)
 
 ```
-tbgen build <dir> wp bp wm bm wdl|dtz|dtc|dtm [bits=8|4|3|2] [primary=depth|wdl] [material|tempi|configuration] ...
-tbgen selfcheck <dir> wp bp wm bm wdl|dtz|dtc|dtm [par]
+tbgen build <dir> wp bp wm bm dtm [bits=8|4] [primary=depth|wdl] [material|tempi|configuration] [mem=MB] ...
+tbver <dir> wp bp wm bm [seq|par|threads=N]
 ```
 
 One loop (`solve_group_engine`, synthesis 7.9) builds every target: rtbgen's sweeps with rtbgenp's codes, a sliding
 window with reductions, a direction (forward or retrograde) chosen per sweep, over cells of 8, 4 or 3 bits.
-* `wdl` writes wdl files only, on dtz's groups; `bits=3` (21 cells per word), `4` or `8` (fastest); `bits=2` is a four-state
-  loop on 2-bit cells (4 per byte): losses mark their wins once, forward passes over the unknown cells, then a queue.
-* `dtz`, `dtc`, `dtm`: 8 bits. `primary=wdl` (dtz, and dtc on whole-material groups) builds the depths as a
-  by-product of a 4-bit table: a reduction every other ply, whose snapshots are the log of the plies.
+* `dtm`: 8 bits (dtz and dtc, which the engine also builds, and the wdl target wait for probe files of their own;
+  `build` refuses them for now).
 * `tempi` and `configuration` cut a material into finer groups (man moves become exits with their depths).
-* `selfcheck` for `wdl` checks outcomes against the moves; a depth build into the same directory completes the check.
-* The older loops stay available by name as references: `cell8`, `rtb`, `wdl3`, `wdl2`, `wdlz`, `frontier`, `scan`.
-* `EGDB_RTB_WINDOW=k` forces a small window, `EGDB_RTB_DIR=retro|forward|auto` the direction, `EGDB_CACHE_MB=n` the size
-  of the cache of decompressed input blocks (default 256; `src/block_cache.hpp`: one cache for all threads, bounded,
-  lock-free for readers; stress test `src/block_cache_test.cpp`).
-* `tbgen probebench <dir> n <metric> [threads] [probes] [uniform|walk]`: throughput and latency of the prober on a
-  store's probe files (percentiles per probe; uniform positions, or random games probing every node and its children;
-  a pass with an empty cache and a pass with a warm one).
+* The older loops stay available by name as references: `cell8`, `rtb`, `frontier`, `scan` (and for dtc and dtz
+  `wdl3`, `wdl2`, `wdlz`).
+* `EGDB_RTB_WINDOW=k` forces a small window, `EGDB_RTB_DIR=retro|forward|auto` the direction.
+* `tbgen probe <dir> [FEN...]`: the value of positions and of their moves from a store's probe files.
 * `tbgen/Snakefile` drives a whole run: memory first, then cores (`policy=share`), the critical path on all cores,
   and `granularity=auto`: a material is cut into finer groups only if it does not fit the budget whole.
 
@@ -176,26 +171,23 @@ Instead of `cell8`, the build options take (synthesis §7.6–7.8):
 
 With CMake's two steps, which check the machine (cores, memory, disk) and write the Snakemake profile, see
 [`databases/`](../databases/): `cmake -S databases -B build/x -DBUILDER=tbgen -DPIECES=6`, then `cmake --build build/x`.
-By hand:
+The CMake targets `itbgen`, `ctbgen` and their verifiers `itbver`, `ctbver` (`ctbgen_8x8`, `itbgen_10x10` on the
+full boards) fetch Boost 1.89 (Hash2 and Container) from source. By hand (Boost.Hash2's headers on the include path):
 
 ```bash
-g++-14 -std=c++23 -O2 -march=native -fopenmp -I<xstd-bits>/include -I<xstd-ints>/include -I<xstd-misc>/include -I<tabula>/include tbgen/tbgen.cpp -lzstd -ltbb -o build/itbgen
+g++-14 -std=c++23 -O2 -march=native -fopenmp -I<boost-hash2>/include -I<xstd-bits>/include -I<xstd-ints>/include -I<xstd-misc>/include -I<tabula>/include tbgen/tbgen.cpp -lzstd -ltbb -o build/itbgen
 ```
 
 ```bash
-snakemake -s tbgen/Snakefile --cores 4 --config engine=build/itbgen dir=data/itbgen pieces=6 metric=dtz
+snakemake -s tbgen/Snakefile --cores 4 --config engine=build/itbgen dir=data/international/6x6 pieces=8
 ```
 
-or with CMake, targets `itbgen`, `ctbgen` and their verifiers `itbver`, `ctbver` (`ctbgen_8x8`, `itbgen_10x10` on the
-full boards). `policy=par` runs each build with `std::execution::par`; `rounds=scan` finds the frontiers by full
-scans. Development checks, outside the run: `tbgen checkall <dir> n <metric>` builds `egdb_6x6`'s databases in memory
-and compares every position of every material (dtm exactly, dtc and dtz their wins and losses; every value against its
-recomputation from the successors), on a store whose tmp files were kept (`keep=1`). Further checks:
-
-* `tbgen cmp86 <dir> <dir_thompson86> n <metric>`: for every material with at most n pieces, both colours, the
-  `thompson86` files (`dmW` the White-to-move wins, `dmL` the Black-to-move losses) against the two-sided values;
-* `tbgen order <dtz> <dtc> <dtm> n`: dtz ≤ dtc ≤ dtm for every win and every loss, and the same WDL and `wdl` files
-  in all three.
+`policy=par` runs each job with `std::execution::par`; `rounds=scan` finds the frontiers by full scans. Development
+checks, outside the run, on a finished store: `tbgen checkall <dir> n dtm` builds `egdb_6x6`'s databases in memory and
+compares every position of every material (and every value against its recomputation from the successors, and the
+`.wdl` against the values); `tbgen cmp86 <dir> <dir_thompson86> n dtm` compares, for every material with at most n
+pieces, both colours, the `thompson86` files (`dmW` the White-to-move wins, `dmL` the Black-to-move losses) with the
+two-sided values.
 
 **Scalable storage.** The algorithm is rtbgen's; the storage is `thompson86`'s, so a build can shed memory:
 
@@ -206,8 +198,8 @@ recomputation from the successors), on a store whose tmp files were kept (`keep=
 
 * **depth sink** (`sink=auto|groups|array`, shared with `thompson86`): the material's values in RAM (`array`, rung 0) or
   only the current group's, each finished group appended to a group-order file and mapped read-only for the lookups
-  into earlier groups (`groups`, rung 1); `auto` takes the array if rung 0 fits the job's claim. The material's files are
-  gathered from the sink in one sequential pass.
+  into earlier groups (`groups`, rung 1, under `<dir>/groups/`, removed at the end); `auto` takes the array if rung 0
+  fits the job's claim. The probe files are written from the sink.
 * **granularity** (`granularity=material|tempi|configuration`, shared with `thompson86`, synthesis §1.1): the whole
   material class (the default), one (White tempo, Black tempo) cell, or one configuration of the men per group; below
   `material` every man move is an exit into an earlier group (rung 2). `tempi` gives the smallest largest group (rung 0

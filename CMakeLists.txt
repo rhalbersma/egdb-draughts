@@ -21,6 +21,18 @@ FetchContent_Declare(
     GIT_REPOSITORY https://github.com/rhalbersma/xstd-bits.git
     GIT_TAG main
 )
+# Boost from source (1.89: Boost.Hash2, for the XXH64 at the end of tbgen's probe files, and Boost.Container)
+set(BOOST_INCLUDE_LIBRARIES hash2 container)
+set(BOOST_SKIP_INSTALL_RULES OFF)        # xstd-bits exports its targets, and with them Boost::container
+FetchContent_Declare(
+    Boost
+    URL https://github.com/boostorg/boost/releases/download/boost-1.89.0/boost-1.89.0-cmake.tar.xz
+    DOWNLOAD_EXTRACT_TIMESTAMP ON
+    EXCLUDE_FROM_ALL
+)
+FetchContent_MakeAvailable(Boost)
+# xstd-bits asks for find_package(boost_container CONFIG): the fetched Boost's target answers it
+file(WRITE ${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}/boost_container-config.cmake "")
 FetchContent_MakeAvailable(tabula xstd-bits)
 
 if(NOT CMAKE_BUILD_TYPE)
@@ -73,7 +85,7 @@ function(egdb_board target source width height checkers)
     if(DEFINED arg_BOARD)
         target_compile_definitions(${target} PRIVATE EGDB_BOARD=${arg_BOARD})
     endif()
-    target_link_libraries(${target} PRIVATE tabula::tabula xstd::bits OpenMP::OpenMP_CXX ${ZSTD_LIBRARY} TBB::tbb)
+    target_link_libraries(${target} PRIVATE tabula::tabula xstd::bits OpenMP::OpenMP_CXX ${ZSTD_LIBRARY} TBB::tbb Boost::hash2 Boost::container)
     target_compile_features(${target} PRIVATE cxx_std_23)
     target_compile_options(${target} PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -march=native>
@@ -95,8 +107,8 @@ egdb_board(thompson86 thompson86/thompson86.cpp 6 6 0)
 # checkers (the first letter names the rules, as the r of rtbgen names regular chess)
 egdb_board(itbgen tbgen/tbgen.cpp 6 6 0)
 egdb_board(ctbgen tbgen/tbgen.cpp 6 6 1)
-# their verifiers, as rtbver beside rtbgen: the same source with -DEGDB_TBVER=1, every position of a probe file against
-# its moves
+# their verifiers, as rtbver beside rtbgen: the same source with -DEGDB_TBVER=1, every position of a material's probe
+# files against its moves
 egdb_board(itbver tbgen/tbgen.cpp 6 6 0)
 target_compile_definitions(itbver PRIVATE EGDB_TBVER=1)
 egdb_board(ctbver tbgen/tbgen.cpp 6 6 1)

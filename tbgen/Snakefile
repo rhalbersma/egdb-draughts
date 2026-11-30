@@ -7,41 +7,37 @@
 # (ctbgen, -DEGDB_6X6_CHECKERS=1), or another board (ctbgen_8x8, itbgen_10x10, any tabula board; `<engine> board` says
 # whether the board has a colour mirror, and without one every material is built in both colours), two-sided: one of
 # each pair of a material and its colour mirror, built in the order of the DAG of captures and promotions. A material
-# is named wp-bp-wm-bm (white pieces, black pieces, white men, black men, two digits each); inside, a tuple
-# (wm, wk, bm, bk) with kings.
+# is named np-wp-bp-wm-bm (pieces, white pieces, black pieces, white men, black men, two digits each, e.g.
+# 12-06-06-03-03); inside, a tuple (wm, wk, bm, bk) with kings.
 #
-# As Ronald's rtbgen and rtbver, two programs, here two jobs per material in one run:
-#   gen_<m>    tbgen: m's tmp files, then its probe file, written once from the values in memory; no checks inside
+# Layout A, dtm. As Ronald's rtbgen and rtbver, two programs, here two jobs per material in one run, interleaved:
+#   gen_<m>    tbgen: m solved in memory, the materials m leads into read from their .dtm files; then m's two probe
+#              files, written once from the values in memory. No checks inside, no other files
 #   ver_<m>    tbver (a program of its own, config ver_engine; default: the engine's name with gen replaced by ver): m
-#              rebuilt from its probe file alone, the other materials read from their tmp files; every position
-#              against its moves, and the rebuilt table against m's tmp files (dtm). It runs once m and the materials
-#              m leads into are built, scheduled like any job, with the memory and threads of m's build. ver=0 skips it
-#              (then only the probe files are asked for)
-# The tree of a store, per metric (<dir>/<metric>/; the wdl target in <dir>/wdl/):
-#   <np>/<wp-bp>/<wm-bm>.egdb                 the probe files (RePair), one per material, read by the search: the result
-#   tmp/<np>/<wp-bp>/<wm-bm>-<kind>-<side>.z  the tmp files (zstd level 3), temporary: Snakemake removes them once every
-#                                             job that reads them is done (the gen jobs of the materials that lead into
-#                                             it, their ver jobs, and the material's own; keep=1 keeps them). tmp/ holds
-#                                             nothing else and can be deleted whole after a run
-#   log/gen/<np>/<wp-bp>/<wm-bm>.log          the gen job's log (and with stats=1 its <wm-bm>.stats)
-#   log/ver/<np>/<wp-bp>/<wm-bm>.log, .ok     the ver job's log, and its marker once the probe file passed
-# <kind>: the metric (one byte per position: dtm 1 + plies, odd a win; dtc and dtz the plies, the sign from the wdl
-# files) or wdl (two bits per position; dtc, dtz and the wdl target only: their exits need only the outcome). A dtm build
-# reads only the dtm tmp files of the materials it leads into; a dtc or dtz build only their wdl tmp files.
+#              rebuilt from its .dtm file, the other materials read from their .dtm files; every position against its
+#              moves, and the .wdl against the .dtm. It runs once m's probe files exist, scheduled like any job, with
+#              the memory and threads of m's gen. ver=0 skips it
+# The tree of a store, dir=<data>/<rules>/<board> (e.g. data/international/6x6), flat:
+#   dtm/<name>.dtm                  the dtm of each side to move (0 a draw, else 1 + plies; the class from the parity)
+#   wdl/<name>.wdl                  the outcome of each side to move, from the same values
+#   log/gen/<name>.log              the gen job's log (and with stats=1 <name>.stats)
+#   log/ver/<name>.log, <name>.ok   the ver job's log, and its marker once the probe files passed
+# Both probe files are RePair grammars over 4 KiB pages (syzygy_layouts/); the positions whose side to move has a
+# capture are left out (the lookup takes the best of the captures). Nothing else is written: there are no files between
+# the gen jobs other than the probe files. A gen needs the .dtm files of the materials its moves lead into; a ver needs
+# its material's .dtm and .wdl and the same .dtm files.
 #
-# Memory (synthesis 7.3): the engine's `plan` gives every material's need; each build claims its rung-0 need, or the
+# Memory (synthesis 7.3): the engine's `plan` gives every material's need; each gen claims its rung-0 need, or the
 # whole budget if that does not fit (the build then writes its depths to group files, rung 1, with sink=auto). Pass the
 # budget as --resources mem_mb=N (else config mem_mb, else 75 % of physical memory). Priorities follow the critical
 # path. granularity=auto (default): a material is cut into finer groups only if it does not fit the budget whole (then
-# by tempi, then by configuration); granularity=material|tempi|configuration sets one for the run. The decompressed
-# inputs take at most the cache allowance (EGDB_CACHE_MB, default 256).
+# by tempi, then by configuration); granularity=material|tempi|configuration sets one for the run.
 #
 # usage (from the root of the repo; pieces=6v6: at most 6 pieces a side, pieces=12: every material of up to 12 pieces):
-#   snakemake -s tbgen/Snakefile --cores 10 --config engine=build/itbgen dir=data/itbgen pieces=6v6 metric=dtm
-# metric: wdl, dtz, dtc or dtm (wdl: wdl tmp files only, no probe file). bits=8|4|3|2 and primary=wdl as for
-# `tbgen build` (the generic engine, the default; rounds=cell8|scan|frontier|rtb name an older loop).
-# policy=share (default): memory first, then cores. Every build claims its memory need; Snakemake runs as many side by
-# side as the budget and --cores allow. A build that claims the fraction f of the budget can have at most 1 / f builds
+#   snakemake -s tbgen/Snakefile --cores 10 --config engine=build/itbgen dir=data/international/6x6 pieces=6v6
+# The generic engine is the default; rounds=cell8|scan|frontier|rtb name an older loop.
+# policy=share (default): memory first, then cores. Every job claims its memory need; Snakemake runs as many side by
+# side as the budget and --cores allow. A job that claims the fraction f of the budget can have at most 1 / f jobs
 # of its size beside it, so it gets f of the cores as threads inside the job (at least 1): small materials run one per
 # core, a material that needs half the memory runs on half the cores, one that needs all of it on all of them. And the
 # critical path first: a material on the longest chain of the DAG (crit, crit_min below) runs on all cores whatever
@@ -50,39 +46,33 @@
 # cores) of all the positions of the run, so only those at the end of the critical path) with std::execution::par on all
 # cores, alone; the rest seq on one core, as many side by side as --cores and the memory claims (--resources mem_mb=N)
 # allow. policy=fill: every job par, counted as one thread; policy=par or seq for all.
-# rounds=cell8: one byte per position and side, reductions every 240 codes (synthesis 7.5); rounds=scan: full scans as
-# rtbgen; default: frontier bit planes. stats=1: a <wm-bm>.stats file per material in log/gen/ (positions per number of
-# plies, the longest win and loss with a position). EGDB_ZLEVEL=k in the environment: zstd's level for the tmp files
-# (default 3).
+# stats=1: a <name>.stats file per material in log/gen/ (positions per number of plies, the longest win and loss with
+# a position).
 
 import os
 ENGINE = config.get('engine', 'build/itbgen')
 VER_ENGINE = config.get('ver_engine', os.path.join(os.path.dirname(ENGINE), os.path.basename(ENGINE).replace('gen', 'ver')))
-VER = str(config.get('ver', 1)) not in ('0', 'false', 'False')       # tbver after every build (dtm)
-BASE = config.get('dir', 'data/itbgen')
+VER = str(config.get('ver', 1)) not in ('0', 'false', 'False')       # tbver after every gen
+BASE = config.get('dir', 'data/international/6x6')   # <data>/<rules>/<board>
 # pieces=12: every material of at most 12 pieces; pieces=6v6: at most 6 pieces against at most 6 (a game that starts
 # with 6 men a side never leaves it). The engine's lists (plan, checkall) take the same word
 PIECES = str(config.get('pieces', 6))
 SIDES = sorted(map(int, PIECES.split('v')), reverse=True) if 'v' in PIECES else None
 N = sum(SIDES) if SIDES else int(PIECES)
-METRIC = config.get('metric', 'dtm')
+METRIC = 'dtm'                          # layout A: dtm (and the outcome from it); dtc and dtz have no probe files yet
+if str(config.get('metric', 'dtm')) != 'dtm':
+    raise ValueError(f"metric={config['metric']}: the probe files of layout A hold dtm only for now")
 D = BASE
 POLICY = config.get('policy', 'share')  # share: threads by the share of the memory budget (see sched)
 ROUNDS = config.get('rounds', '')       # '' : the generic engine; cell8, scan, frontier, rtb: an older loop
-BITS = str(config.get('bits', ''))      # the engine's cell: 8 (default), 4, 3 or 2
-PRIMARY = config.get('primary', '')     # wdl: dtz or dtc as a by-product of a 4-bit table
-ENGINE_OPTS = ' '.join(x for x in (f'bits={BITS}' if BITS else '', f'primary={PRIMARY}' if PRIMARY else '') if x)
-WDL = METRIC == 'wdl'
-SM = 'wdl' if WDL else METRIC                 # the store's folder of this metric
+BITS = str(config.get('bits', ''))      # the engine's cell: 8 (default; dtm needs it)
+ENGINE_OPTS = f'bits={BITS}' if BITS else ''
 SINK = config.get('sink', 'auto')          # the depth sink: auto (by the claim), groups (group files), bytes (8-bit, RAM), array (16-bit, RAM)
 GRANULARITY = config.get('granularity', 'auto')  # auto: per material the coarsest of material, tempi, configuration that fits the budget
 import subprocess
 THREADS = int(config.get('threads', 4))
 PAR_MIN = config.get('par_min')                # materials with at least this many positions build with policy=par on all cores
 STATS = 'stats' if str(config.get('stats', 0)) not in ('0', 'false', 'False') else ''   # stats=1: a .stats file per material
-KEEP = str(config.get('keep', 0)) not in ('0', 'false', 'False')      # keep the tmp files after the run
-STORE = config.get('store', 'compressed')  # compressed: each file as <name>.z (zstd blocks of 4 KiB, read through a block cache); raw: plain files
-SUF = '.z' if STORE == 'compressed' else ''
 
 
 # the board the engine was built for (default 6x6; see src/egdb_6x6.cpp) and its colour mirror (rotation, reflection or
@@ -94,16 +84,6 @@ MIRROR = 'mirror=none' not in _board
 def in_run(m):
     wm, wk, bm, bk = m
     return not SIDES or (max(wm + wk, bm + bk) <= SIDES[0] and min(wm + wk, bm + bk) <= SIDES[1])
-
-
-# a material that is its own colour mirror is built and stored for White to move only (the engine's one_sided)
-def one_sided(m):
-    wm, wk, bm, bk = m
-    return MIRROR and wm == bm and wk == bk and 'EGDB_TWO_SIDED' not in os.environ and os.environ.get('EGDB_DUAL_INDEX', '0') == '0'
-
-
-def stms(m):
-    return ('wtm',) if one_sided(m) else ('wtm', 'btm')
 
 
 def stored(m):
@@ -122,14 +102,18 @@ MATERIALS = [(wm, wk, bm, bk)
              if 0 < wm + wk and 0 < bm + bk and in_run((wm, wk, bm, bk)) and stored((wm, wk, bm, bk))]
 
 
-def name(m):                                                           # (wm, wk, bm, bk) -> wp-bp-wm-bm
+def name(m):                                                           # (wm, wk, bm, bk) -> np-wp-bp-wm-bm
     wm, wk, bm, bk = m
-    return f'{wm + wk:02}-{bm + bk:02}-{wm:02}-{bm:02}'
+    return f'{wm + wk + bm + bk:02}-{wm + wk:02}-{bm + bk:02}-{wm:02}-{bm:02}'
 
 
-def parse(n):                                                          # wp-bp-wm-bm -> (wm, wk, bm, bk)
-    wp, bp, wm, bm = map(int, n.split('-'))
+def parse(n):                                                          # np-wp-bp-wm-bm -> (wm, wk, bm, bk)
+    _, wp, bp, wm, bm = map(int, n.split('-'))
     return (wm, wp - wm, bm, bp - bm)
+
+
+def args(n):                                                           # np-wp-bp-wm-bm -> 'wp bp wm bm', as the engines take it
+    return ' '.join(n.split('-')[1:])
 
 
 def deps(m):
@@ -151,28 +135,18 @@ def deps(m):
 
 
 
-def sub(n):                                                            # wp-bp-wm-bm -> np/wp-bp/wm-bm
-    wp, bp, wm, bm = map(int, n.split('-'))
-    return f'{wp + bp:02}/{wp:02}-{bp:02}/{wm:02}-{bm:02}'
+def dtm_file(n):
+    return f'{D}/dtm/{n}.dtm'
 
 
-def tmp_files(m, metric=None):
-    # a material's tmp files: the metric's for each side to move it is stored for, and for dtc, dtz and the wdl target
-    # the wdl files (the inputs of their builds)
-    metric = metric or SM
-    tm = stms(parse(m))
-    kinds = ([] if metric == 'wdl' else [metric]) + (['wdl'] if metric != 'dtm' else [])
-    return [f'{D}/{metric}/tmp/{sub(m)}-{k}-{s}{SUF}' for k in kinds for s in tm]
-
-
-def probe_file(m, metric=None):
-    return f'{D}/{metric or SM}/{sub(m)}.egdb'
+def wdl_file(n):
+    return f'{D}/wdl/{n}.wdl'
 
 
 def inputs(m):
-    # dtm: the dtm tmp files of the materials it leads into (self-contained); dtc, dtz, wdl: their wdl tmp files
-    kind = 'dtm' if METRIC == 'dtm' else 'wdl'
-    return [f'{D}/{SM}/tmp/{sub(name(d))}-{kind}-{s}{SUF}' for d in deps(m) for s in stms(d)]
+    # the .dtm files of the materials m leads into (each of those needed its own, so every material a lookup can
+    # reach is there)
+    return [dtm_file(name(d)) for d in deps(m)]
 
 
 # the plan (src/snakemake_plan.py): memory budget, per-job claims from the engine's estimates, critical-path priorities
@@ -222,7 +196,7 @@ check_budget(PLAN, MEM, config)    # fail now if a material cannot fit the budge
 
 
 wildcard_constraints:
-    mat=r'\d\d-\d\d-\d\d-\d\d'
+    mat=r'\d\d-\d\d-\d\d-\d\d-\d\d'
 
 
 def par_min():
@@ -250,78 +224,38 @@ def sched(n):
     return 1, 'seq'
 
 
-def outputs(m):
-    # the gen rule's outputs: the tmp files, temporary (keep=1 keeps them; the wdl target's are its result), and the
-    # probe file
-    if WDL:
-        return tmp_files(m)
-    return [temp(f) if not KEEP else f for f in tmp_files(m)] + [probe_file(m)]
+def ver_done(n):
+    return f'{D}/log/ver/{n}.ok'
 
-
-def ver_done(m):
-    return f'{D}/{SM}/log/ver/{sub(m)}.ok'
-
-
-VERIFIES = VER and METRIC == 'dtm'                # tbver: dtm only
 
 rule all:
-    input: ([f for m in MATERIALS for f in tmp_files(name(m))] if WDL else [probe_file(name(m)) for m in MATERIALS])
-           + ([ver_done(name(m)) for m in MATERIALS] if VERIFIES else [])
+    input: [dtm_file(name(m)) for m in MATERIALS] + [wdl_file(name(m)) for m in MATERIALS]
+           + ([ver_done(name(m)) for m in MATERIALS] if VER else [])
 
 
-# one gen rule per material (tbgen): Snakemake (8.30) accepts only constant priorities, so each material gets its own rule
-# with its claim and its critical-path priority
-# A kings-only material has no man moves and no promotions: captures alone end the count, and its dtc equals its dtz
-# position for position. In a dtc run, if its dtz files (tmp files and probe file) exist when the workflow starts, its
-# dtc files are hard links to them (a copy if the file system cannot link) instead of a build (as chesstb builds no dtc
-# for pawnless materials: its dtz answers both).
-def dtz_files(m):
-    return [f.replace(f'{D}/dtc/', f'{D}/dtz/').replace('-dtc-', '-dtz-') for f in tmp_files(name(m))] + [probe_file(name(m), 'dtz')]
-
-
-def reuses_dtz(m):
-    wm, wk, bm, bk = m
-    if METRIC != 'dtc' or wm or bm:
-        return False
-    return all(os.path.exists(f) for f in dtz_files(m))
-
-
+# one gen rule and one ver rule per material: Snakemake (8.30) accepts only constant priorities, so each material gets
+# its own rules with its claim and its critical-path priority. A ver has its gen's priority, so that it runs as soon as
+# the probe files are there
 for _m in MATERIALS:
     _n = name(_m)
-    if reuses_dtz(_m):
-        rule:
-            name: f'reuse_dtz_{_n}'
-            input: dtz_files(_m)
-            output: outputs(_n)
-            log: f'{D}/{SM}/log/gen/{sub(_n)}.log'
-            priority: PRIO[_n]
-            shell: 'a=({input}); b=({output}); for i in "${{!a[@]}}"; do ln -f "${{a[$i]}}" "${{b[$i]}}" 2>/dev/null || cp "${{a[$i]}}" "${{b[$i]}}"; done; '
-                   'echo "kings-only: dtc = dtz, linked from {input}" > {log}'
-        continue
     rule:
         name: f'gen_{_n}'
         input: inputs(_m)
-        output: outputs(_n)
-        log: f'{D}/{SM}/log/gen/{sub(_n)}.log'
+        output: dtm_file(_n), wdl_file(_n)
+        log: f'{D}/log/gen/{_n}.log'
         resources: mem_mb=claim_mb(PLAN[_n], MEM)
         priority: PRIO[_n]
         threads: sched(_n)[0]
-        params: m=_n.replace('-', ' '), policy=sched(_n)[1], gran=GRAN[_n]
-        shell: '{ENGINE} build {D} {params.m} {METRIC} {params.policy} {ROUNDS} {ENGINE_OPTS} {SINK} {STORE} {STATS} {params.gran} mem={resources.mem_mb} > {log} 2>&1'
-
-
-# tbver per material: its probe file, its own tmp files (the rebuilt table is compared with them) and those of the
-# materials it leads into (its moves out of it), as inputs, so that Snakemake keeps them until it has run
-if VERIFIES:
-    for _m in MATERIALS:
-        _n = name(_m)
+        params: m=args(_n), policy=sched(_n)[1], gran=GRAN[_n]
+        shell: '{ENGINE} build {D} {params.m} dtm {params.policy} {ROUNDS} {ENGINE_OPTS} {SINK} {STATS} {params.gran} mem={resources.mem_mb} > {log} 2>&1'
+    if VER:
         rule:
             name: f'ver_{_n}'
-            input: probe_file(_n), tmp_files(_n), inputs(_m)
+            input: dtm_file(_n), wdl_file(_n), inputs(_m)
             output: ver_done(_n)
-            log: f'{D}/{SM}/log/ver/{sub(_n)}.log'
+            log: f'{D}/log/ver/{_n}.log'
             resources: mem_mb=claim_mb(PLAN[_n], MEM)
             priority: PRIO[_n]
             threads: sched(_n)[0]
-            params: m=_n.replace('-', ' '), policy=sched(_n)[1]
+            params: m=args(_n), policy=sched(_n)[1]
             shell: '{VER_ENGINE} {D} {params.m} {params.policy} > {log} 2>&1 && touch {output}'

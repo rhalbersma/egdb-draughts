@@ -1,0 +1,29 @@
+# tbgen dcexp through 7 pieces (134 materials, 322,389,233 positions as built), 4 cores at 2.1 GHz: which positions the
+# intermediate files may leave out (neither, side: the side to move has a capture, either: either side has one), as
+# zstd 3 files and as RePair tables; sizes against one byte per position; the gen of the 52 materials of 7 pieces
+# reading its inputs from each format; a verification of every position from its moves reading the other materials
+# from each format (searches cut off at 64 plies). Checkers: the first four rows from the run of a925972, either from
+# the rerun with the mapping fix. International: either stopped after 79 minutes without finishing its first row.
+## checkers
+neither, zstd 3: gen of the 52 materials of 7 pieces, inputs from these files: 40.9217 s, 0 files differ from the build files
+neither, zstd 3: 147527469 bytes (45.7607 % of RAM), 0 positions left out (0 %), verify 322389233 positions in 24.298 s, 0 searches, 0 given up, 0 differ
+neither, RePair: gen of the 52 materials of 7 pieces, inputs from these files: 50.4487 s, 0 files differ from the build files
+neither, RePair: 150987072 bytes (46.8338 % of RAM), 0 positions left out (0 %), verify 322389233 positions in 32.3302 s, 0 searches, 0 given up, 0 differ
+side, zstd 3: gen of the 52 materials of 7 pieces, inputs from these files: 57.1889 s, 0 files differ from the build files
+side, zstd 3: 96145009 bytes (29.8226 % of RAM), 154053508 positions left out (47.7849 %), verify 322389233 positions in 30.9057 s, 123985580 searches, 0 given up, 0 differ
+side, RePair: gen of the 52 materials of 7 pieces, inputs from these files: 58.2142 s, 0 files differ from the build files
+side, RePair: 87456192 bytes (27.1275 % of RAM), 154053508 positions left out (47.7849 %), verify 322389233 positions in 40.8839 s, 123985580 searches, 0 given up, 0 differ
+either, zstd 3: gen of the 52 materials of 7 pieces, inputs from these files: 109.282 s, 0 files differ from the build files
+either, zstd 3: 64603969 bytes (20.0391 % of RAM), 224783999 positions left out (69.7244 %), verify 322389233 positions in 91.4718 s, 1577871038 searches, 125909315 given up, 0 differ
+either, RePair: gen of the 52 materials of 7 pieces, inputs from these files: 159.508 s, 0 files differ from the build files
+either, RePair: 54636864 bytes (16.9475 % of RAM), 224783999 positions left out (69.7244 %), verify 322389233 positions in 147.161 s, 1577871038 searches, 125909315 given up, 0 differ
+## international
+neither, zstd 3: gen of the 52 materials of 7 pieces, inputs from these files: 49.6201 s, 0 files differ from the build files
+neither, zstd 3: 116433614 bytes (36.1159 % of RAM), 0 positions left out (0 %), verify 322389233 positions in 39.2859 s, 0 searches, 0 given up, 0 differ
+neither, RePair: gen of the 52 materials of 7 pieces, inputs from these files: 62.7761 s, 0 files differ from the build files
+neither, RePair: 110828992 bytes (34.3774 % of RAM), 0 positions left out (0 %), verify 322389233 positions in 51.0003 s, 0 searches, 0 given up, 0 differ
+side, zstd 3: gen of the 52 materials of 7 pieces, inputs from these files: 82.7869 s, 0 files differ from the build files
+side, zstd 3: 57087557 bytes (17.7076 % of RAM), 209444892 positions left out (64.9665 %), verify 322389233 positions in 69.8954 s, 353396021 searches, 0 given up, 0 differ
+side, RePair: gen of the 52 materials of 7 pieces, inputs from these files: 94.6099 s, 0 files differ from the build files
+side, RePair: 46851072 bytes (14.5325 % of RAM), 209444892 positions left out (64.9665 %), verify 322389233 positions in 87.1874 s, 353396021 searches, 0 given up, 0 differ
+stopped: either for international did not finish its first row in 79 minutes

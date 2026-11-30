@@ -3943,6 +3943,8 @@ std::uint16_t pvalue(Pos const& p0)
 // convert <dir> wp bp wm bm <metric>: the material's build files into probe files (the wdl files only if no metric wrote
 // them yet), then a check through the prober of every stride-th slot of both sides against the build values. The
 // materials its moves lead into must have their probe files already.
+std::vector<std::uint16_t> pg_values(std::string const& path, std::uint64_t size, bool depth);
+
 template<class ExecutionPolicy>
 bool convert_material(std::string const& dir, Material c, int stride, ExecutionPolicy const& policy)
 {
@@ -4024,6 +4026,30 @@ bool convert_material(std::string const& dir, Material c, int stride, ExecutionP
         int const side = zd[1] < zd[0] ? 1 : 0;                         // the depth file that compresses better
         std::filesystem::remove(zpath(probe_path(dir, c, metric_name(), 1 - side)));
         double const t_write = seconds_since(t0);
+        // every stored value, read back from the probe files as written: the wdl of every position of both sides that is
+        // not a don't-care, the depth of every such position of the depth file's side, against the build files
+        auto const t_full = std::chrono::steady_clock::now();
+        std::uint64_t full_checked = 0, full_bad = 0;
+        for (int s : { 0, 1 }) {
+                std::vector<std::uint16_t> const w = pg_values(probe_path(dir, c, "wdl", s), size, false);
+                std::vector<std::uint16_t> d;
+                if (s == side) d = pg_values(probe_path(dir, c, metric_name(), s), size, true);
+                std::atomic<std::uint64_t> k{ 0 }, e{ 0 };
+                for_blocks(policy, size, [&](std::uint64_t a, std::uint64_t b) {
+                        std::uint64_t kk = 0, ee = 0;
+                        for (std::uint64_t i = a; i < b; ++i) {
+                                std::uint8_t const f = dc[std::size_t(s)][i];
+                                std::uint16_t const v = value(s, i);
+                                if (!(f & 1)) { ++kk; if (w[i] != wdl_of(v)) ++ee; }
+                                if (s == side && !(f & 2)) { ++kk; if (d[i] != (dtm ? plies(v) / 2 : plies(v))) ++ee; }
+                        }
+                        k += kk; e += ee;
+                });
+                full_checked += k; full_bad += e;
+        }
+        std::cout << "probe files read back: " << full_checked << " stored values (every position that is not a don't-care), "
+                  << full_bad << " differ from the build, " << seconds_since(t_full) << " s" << std::endl;
+        if (full_bad != 0) return false;
         // check through the prober: every stride-th slot of both sides; the probe files of the material and of those
         // reachable from it (not of others, which other conversions may be writing)
         std::vector<Material> need{ c };                                // c and every material reachable from it: the
@@ -4318,6 +4344,161 @@ bool pg_pack(std::string const& dir, int n, ExecutionPolicy const& policy)
                   << "  the " << nbig.load() << " materials of at least 64 KiB as zstd: zstd " << zbig.load() << ", packaged " << pbig.load() << " ("
                   << 100.0 * double(pbig.load()) / double(std::max<std::uint64_t>(1, zbig.load())) << " %)" << std::endl;
         return bad.load() == 0;
+}
+
+// pack <dir> wp bp wm bm: one material's packaged file (Ronald's one file per material: the wdl of both sides and the
+// depth of one side, see pgpack) from its probe files, written once; then every value of every sub-table is read back
+// from the file and compared with the probe files.
+template<class ExecutionPolicy>
+bool pack_material(std::string const& dir, Material c, ExecutionPolicy const&)
+{
+        if (!stored(c)) { std::cerr << c.name() << " is the mirror of a stored material" << std::endl; return false; }
+        g_dir = dir;
+        auto const t0 = std::chrono::steady_clock::now();
+        std::uint64_t const size = mat_index(c).size;
+        std::uint32_t const maxlen = std::getenv("EGDB_PG_MAXLEN") ? std::uint32_t(std::atoll(std::getenv("EGDB_PG_MAXLEN"))) : 4096;
+        struct Sub { std::uint32_t kind, side; std::vector<std::uint16_t> v; sl::Packed p; };
+        std::vector<Sub> sub;
+        for (int side : { 0, 1 }) sub.push_back({ 0, std::uint32_t(side), pg_values(probe_path(dir, c, "wdl", side), size, false), {} });
+        for (int side : { 0, 1 })
+                if (std::string const path = probe_path(dir, c, metric_name(), side); std::filesystem::exists(zpath(path)))
+                        sub.push_back({ 1, std::uint32_t(side), pg_values(path, size, true), {} });
+        if (sub.size() != 3) { std::cerr << c.name() << ": expected the wdl files of both sides and one depth file" << std::endl; return false; }
+        std::vector<sl::PackItem> items;
+        for (Sub& x : sub) x.p = pg_build(x.v, x.kind == 1, maxlen, c.name());
+        for (Sub const& x : sub) items.push_back({ x.kind, x.side, &x.p });
+        sl::PackSizes z;
+        std::vector<std::uint8_t> const bytes = sl::pack(items, &z);
+        std::string const out = pack_path(dir, c);
+        std::filesystem::create_directories(std::filesystem::path(out).parent_path());
+        sl::write_file(out + ".tmp", bytes.data(), bytes.size());
+        sl::Package K;
+        std::string why;
+        if (!sl::open_package(out + ".tmp", K, &why)) { std::cerr << why << std::endl; return false; }
+        std::uint64_t wrong = 0;
+        for (std::size_t k = 0; k < sub.size(); ++k) {
+                sl::Table const& T = K.tables[k];
+                for (std::uint64_t i = 0; i < size; ++i) wrong += T.fn(T, i) != int(sub[k].v[i]);
+        }
+        std::cout << "pack " << c.name() << ": " << z.file << " bytes; " << 3 * size << " values read back, " << wrong << " differ from the probe files, "
+                  << seconds_since(t0) << " s" << std::endl;
+        if (wrong != 0) return false;
+        std::filesystem::rename(out + ".tmp", out);
+        return true;
+}
+
+// pkverify <dir> wp bp wm bm: Ronald's rtbver for a packaged file. The material's values are rebuilt from its packaged
+// file alone, as an engine sees them, and every position of both sides is checked against its moves:
+//   stored    the depth side's depths (moves for dtm, the class from the stored wdl) and every stored draw
+//   captures  a position whose side to move must capture: the best of its captures, into smaller materials
+//   pending   a position whose every move leaves the opponent a capture: the best of its moves (one ply)
+//   the rest  the other side's positions: the best of their moves, into the depth side; their wdl is stored
+// The other materials are read from their verified tables: <dir>/verified/, in the layout of the build files, written
+// by this command for every material it has verified (so a material is verified after those its moves lead into, and
+// only from files that were themselves verified). Then every position: its value equals the best of its moves, and
+// its wdl, where the file stores one, the stored wdl.
+template<class ExecutionPolicy>
+bool pk_verify(std::string const& dir, Material c, ExecutionPolicy const& policy)
+{
+        if (!stored(c)) { std::cerr << c.name() << " is the mirror of a stored material" << std::endl; return false; }
+        if (g_metric != Metric::dtm) { std::cerr << "pkverify: dtm only" << std::endl; return false; }
+        auto const t0 = std::chrono::steady_clock::now();
+        std::string const vdir = dir + "/verified";
+        MatIndex const& mi = mat_index(c);
+        mat_index(mirror_of(c));
+        std::uint64_t const size = mi.size;
+        bool const one = one_sided(c);
+        // the packaged file: wdl of both sides, the depth of one
+        sl::Package K;
+        std::string why;
+        if (!sl::open_package(pack_path(dir, c), K, &why)) { std::cerr << why << std::endl; return false; }
+        std::array<std::vector<std::uint8_t>, 2> wdl;
+        std::vector<std::uint8_t> dep;
+        int sd = -1;
+        for (std::size_t k = 0; k < K.dir.size(); ++k) {
+                sl::PackEntry const& e = K.dir[k];
+                std::vector<std::uint8_t> v;
+                if (e.is_const) v.assign(size, std::uint8_t(e.const_value));
+                else if (!sl::decode_all(K.tables[k], v, &why)) { std::cerr << c.name() << ": " << why << std::endl; return false; }
+                if (v.size() != size) { std::cerr << c.name() << ": a sub-table of the wrong size" << std::endl; return false; }
+                if (e.kind == 0) wdl[e.side] = std::move(v);
+                else { dep = std::move(v); sd = int(e.side); }
+        }
+        if (wdl[0].empty() || wdl[1].empty() || sd < 0) { std::cerr << c.name() << ": the packaged file lacks a sub-table" << std::endl; return false; }
+        for (std::uint8_t x : dep) if (x >= 255) { std::cerr << c.name() << ": a depth beyond 254 moves" << std::endl; return false; }
+        if (char const* f = std::getenv("EGDB_PKVERIFY_FAULT")) {          // a test of the check: one stored depth one move longer
+                for (std::uint64_t k = 0; k < size; ++k) {              // the first slot from the given one whose depth is stored
+                        std::uint64_t const i = (std::stoull(f) + k) % size;
+                        Pos p;
+                        mi.pos(i, sd, p);
+                        auto const ml = moves(p);
+                        if ((!ml.empty() && is_capture(*ml.begin())) || pending_capture(ml) || wdl[std::size_t(sd)][i] == WDL_DRAW) continue;
+                        ++dep[i];
+                        std::cerr << "pkverify: EGDB_PKVERIFY_FAULT: the stored depth of slot " << i << " of side " << sd << " changed" << std::endl;
+                        break;
+                }
+        }
+        // the build machinery, pointed at the verified tables: the other materials through open_input, this one through a sink
+        g_dir = vdir;
+        std::filesystem::create_directories(vdir + "/" + metric_name() + "/" + c.tree());
+        std::filesystem::create_directories(vdir + "/wdl/" + c.tree());
+        g_current = c;
+        open_successors(c);
+        g_frozen = true;
+        ByteSink sink(vdir, c, mi);
+        g_sink = &sink;
+        // what kind of value each cell gets (the cells of side 0 only for a one-sided material): 0 not yet
+        enum : std::uint8_t { UNSET, STORED, DRAW, CAPTURE, PENDING, REST };
+        std::array<std::vector<std::uint8_t>, 2> kind{ std::vector<std::uint8_t>(size, UNSET), std::vector<std::uint8_t>(one ? 0 : size, UNSET) };
+        auto const cell = [&](Pos const& p) { Pos const q = one && p.stm == 1 ? mirror(p) : p; return std::pair(q, &kind[std::size_t(q.stm)][mi.index(q)]); };
+        auto const put = [&](Pos const& p, std::uint16_t v, std::uint8_t k) { auto [q, kp] = cell(p); sink.put(q.stm, 0, q, v); *kp = k; };
+        std::atomic<std::uint64_t> n_kind[6]{};
+        auto const pass = [&](auto&& f) {
+                for (int s : { 0, 1 })
+                        for_blocks(policy, size, [&](std::uint64_t a, std::uint64_t b) { for (std::uint64_t i = a; i < b; ++i) { Pos p; mi.pos(i, s, p); f(s, i, p); } });
+        };
+        // the stored values and the captures: they read only the packaged file and other materials
+        pass([&](int s, std::uint64_t i, Pos const& p) {
+                auto const ml = moves(p);
+                if (!ml.empty() && is_capture(*ml.begin())) { put(p, value_from_successors(p), CAPTURE); ++n_kind[CAPTURE]; return; }
+                if (pending_capture(ml)) return;
+                std::uint8_t const r = std::uint8_t(wdl[std::size_t(s)][i]);
+                if (r == WDL_DRAW) { put(p, 0, DRAW); ++n_kind[DRAW]; return; }
+                if (s != sd) return;
+                int const m = dep[i];
+                put(p, r == WDL_WIN ? win(2 * m + 1) : loss(2 * m), STORED); ++n_kind[STORED];
+        });
+        // the pending captures: their moves lead to capture positions of this material (set above) or out of it
+        pass([&](int, std::uint64_t, Pos const& p) {
+                if (*cell(p).second != UNSET) return;
+                auto const ml = moves(p);
+                if (!ml.empty() && !is_capture(*ml.begin()) && pending_capture(ml)) { put(p, value_from_successors(p), PENDING); ++n_kind[PENDING]; }
+        });
+        // the other side's positions: their moves lead to positions of the depth side, all set by now
+        pass([&](int, std::uint64_t, Pos const& p) {
+                if (*cell(p).second == UNSET) { put(p, value_from_successors(p), REST); ++n_kind[REST]; }
+        });
+        // the check: every position of both sides against its moves, and against the stored wdl
+        std::atomic<std::uint64_t> checked{ 0 }, bad_s{ 0 }, bad_w{ 0 };
+        pass([&](int s, std::uint64_t i, Pos const& p) {
+                std::uint16_t const v = probe(p), sv = value_from_successors(p);
+                auto const ml = moves(p);
+                bool const wdl_stored = ml.empty() || !(is_capture(*ml.begin()) || pending_capture(ml));
+                bool const w_bad = wdl_stored && wdl_of(v) != wdl[std::size_t(s)][i];
+                if (v != sv && bad_s++ < 3) std::cerr << "S " << fen_of(p) << " packaged " << show_value(v) << " from its moves " << show_value(sv) << std::endl;
+                if (w_bad && bad_w++ < 3) std::cerr << "W " << fen_of(p) << " packaged wdl " << int(wdl[std::size_t(s)][i]) << " value " << show_value(v) << std::endl;
+                ++checked;
+        });
+        g_frozen = false;
+        bool const ok = bad_s == 0 && bad_w == 0 && !sink.beyond();
+        std::cout << "pkverify " << c.name() << " dtm: " << checked.load() << " positions checked against their moves (stored " << n_kind[STORED].load() << ", draws "
+                  << n_kind[DRAW].load() << ", captures " << n_kind[CAPTURE].load() << ", pending " << n_kind[PENDING].load() << ", from the depth side "
+                  << n_kind[REST].load() << "), " << bad_s.load() << " differ from their moves, " << bad_w.load() << " from the stored wdl, "
+                  << seconds_since(t0) << " s" << (ok ? ", ok" : ", DIFFERENCES") << std::endl;
+        if (!ok) { g_sink = nullptr; return false; }
+        sink.finish(policy);                                    // the verified table, for the materials that lead into this one
+        g_sink = nullptr;
+        return true;
 }
 
 // pgorder <dir> n: would another order of the index compress better? The joint index is a product of three digits: the
@@ -4973,6 +5154,17 @@ int main(int argc, char* argv[])
         if (a.size() == 3 && a[0] == "pgorder") return pg_order(a[1], parse_pieces(a[2]), std::execution::par) ? 0 : 1;
         if (a.size() == 3 && a[0] == "pgorder2") return pg_order2(a[1], parse_pieces(a[2]), std::execution::par) ? 0 : 1;
         if (a.size() == 3 && a[0] == "pgpack") return pg_pack(a[1], parse_pieces(a[2]), std::execution::par) ? 0 : 1;
+        if ((a.size() == 6 || a.size() == 7) && (a[0] == "pack" || a[0] == "pkverify")) {        // <dir> wp bp wm bm [seq|par]
+                int const wp = std::stoi(a[2]), bp = std::stoi(a[3]), wm = std::stoi(a[4]), bm = std::stoi(a[5]);
+                Material const c{ wm, wp - wm, bm, bp - bm };
+                g_metric = Metric::dtm;
+                bool const par = a.size() == 7 && (a[6] == "par" || a[6].starts_with("threads="));
+                std::optional<oneapi::tbb::global_control> limit;      // threads=N, as the Snakefile passes it
+                if (a.size() == 7 && a[6].starts_with("threads=")) { g_threads = std::max(1, std::stoi(a[6].substr(8))); limit.emplace(oneapi::tbb::global_control::max_allowed_parallelism, g_threads); }
+                bool const ok = a[0] == "pack" ? (par ? pack_material(a[1], c, std::execution::par) : pack_material(a[1], c, std::execution::seq))
+                                               : (par ? pk_verify(a[1], c, std::execution::par) : pk_verify(a[1], c, std::execution::seq));
+                return ok ? 0 : 1;
+        }
         // probebench <dir> n <metric> [threads] [probes per thread] [uniform|walk]
         if (a.size() >= 4 && a.size() <= 7 && a[0] == "probebench" && parse_metric(a[3]))
                 return probe_bench(a[1], parse_pieces(a[2]), a.size() > 4 ? std::stoi(a[4]) : 1, a.size() > 5 ? std::stoull(a[5]) : 1000000,

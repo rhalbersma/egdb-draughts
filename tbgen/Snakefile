@@ -49,6 +49,11 @@
 # (tbgen verify, as egdb_6x6's matverify). EGDB_ZLEVEL=k in the environment: zstd's level for the build files (default 3).
 
 ENGINE = config.get('engine', 'build/itbgen')
+# As Ronald's generator and rtbver: first the build (stage=build, the default), which ends with every material's
+# packaged file (pack=1, dtm), then the verification (stage=verify), a run of its own: every position of every packaged
+# file against its moves (tbgen pkverify), the materials in the order of their captures and promotions, each read from
+# its packaged file and the others from their verified tables (<dir>/verified, removed as soon as no material needs them)
+STAGE = config.get('stage', 'build')
 BASE = config.get('dir', 'data/itbgen')
 # pieces=12: every material of at most 12 pieces; pieces=6v6: at most 6 pieces against at most 6 (a game that starts
 # with 6 men a side never leaves it). The engine's lists (plan, checkall) take the same word
@@ -73,7 +78,7 @@ STATS = 'stats' if str(config.get('stats', 0)) not in ('0', 'false', 'False') el
 PROBE = str(config.get('probe', 1)) not in ('0', 'false', 'False') and not WDL   # convert every material into the probe format
 CHECK = str(config.get('check', 0)) not in ('0', 'false', 'False') and not WDL   # checkall against egdb_6x6 at the end (keeps the build files)
 KEEP = str(config.get('keep', 0)) not in ('0', 'false', 'False')      # keep the depth build files after the conversion
-SELFCHECK = str(config.get('selfcheck', 0)) not in ('0', 'false', 'False')  # verify every material once built (tbgen verify)
+SELFCHECK = str(config.get('selfcheck', 0)) not in ('0', 'false', 'False')  # verify every material once built, on its build files (tbgen verify)
 VERIFY = int(config.get('verify', 16))                                # the conversion checks every VERIFY-th slot through the prober
 DELETE = PROBE and not KEEP and not CHECK
 DROP_WDL = DELETE and config.get('wdl_build', 'keep') == 'drop'      # drop the wdl build files too (no other metric to build)
@@ -258,14 +263,48 @@ def outputs(m):
     return [temp(f) if DELETE and ('/wdl/' not in f or DROP_WDL) else f for f in files(m)]
 
 
+PACK = str(config.get('pack', 1)) not in ('0', 'false', 'False')
+
+
+def pack_file(m):
+    return f'{D}/probe/{METRIC}-pack/{sub(m)}.egdb'
+
+
+def pk_files(m):                                                       # a material's verified table: its depth files
+    return [f'{D}/verified/{METRIC}/{sub(m)}-{METRIC}-{s}.z' for s in stms(parse(m))]
+
+
+def pk_done(m):
+    return f'{D}/verified/{METRIC}/{sub(m)}-{METRIC}.pkverified'
+
+
 def verified(m):
     return f'{D}/{"wdl" if WDL else METRIC}/{sub(m)}-{METRIC}.verified'
 
 
-rule all:
-    input: ([probe_done(name(m)) for m in MATERIALS] if PROBE else []) + ([verified(name(m)) for m in MATERIALS] if SELFCHECK else []) \
-           + ([f for m in MATERIALS for f in files(name(m))] if WDL else []) \
-           + ([f'{D}/{METRIC}/check-{N}.{METRIC}.ok'] if CHECK or not (PROBE or SELFCHECK or WDL) else [])
+if STAGE == 'verify':
+    rule all:
+        input: [pk_done(name(m)) for m in MATERIALS]
+
+    for _m in MATERIALS:
+        _n = name(_m)
+        rule:
+            name: f'pkverify_{_n}'
+            input: pack_file(_n), [f for d in deps(_m) for f in pk_files(name(d))]
+            output: temp(pk_files(_n)), temp([f'{D}/verified/wdl/{sub(_n)}-wdl-{s}.z' for s in stms(_m)]), done=pk_done(_n)
+            log: f'{D}/verified/{METRIC}/{sub(_n)}-{METRIC}.pkverify.log'
+            resources: mem_mb=claim_mb(PLAN[_n], MEM)
+            priority: PRIO[_n]
+            threads: sched(_n)[0]
+            params: m=_n.replace('-', ' '), policy=sched(_n)[1]
+            shell: '{ENGINE} pkverify {D} {params.m} {params.policy} > {log} 2>&1 && touch {output.done}'
+
+else:
+    rule all:
+        input: ([probe_done(name(m)) for m in MATERIALS] if PROBE else []) + ([verified(name(m)) for m in MATERIALS] if SELFCHECK else []) \
+               + ([pack_file(name(m)) for m in MATERIALS] if PROBE and PACK and METRIC == 'dtm' else []) \
+               + ([f for m in MATERIALS for f in files(name(m))] if WDL else []) \
+               + ([f'{D}/{METRIC}/check-{N}.{METRIC}.ok'] if CHECK or not (PROBE or SELFCHECK or WDL) else [])
 
 
 # one build rule per material: Snakemake (8.30) accepts only constant priorities, so each material gets its own rule
@@ -282,7 +321,7 @@ def reuses_dtz(m):
     return all(os.path.exists(f) for f in need)
 
 
-for _m in MATERIALS:
+for _m in (MATERIALS if STAGE == 'build' else []):
     _n = name(_m)
     if reuses_dtz(_m):
         rule:
@@ -308,7 +347,7 @@ for _m in MATERIALS:
 
 # the probe format (synthesis 10): one side, capture positions and draws as don't-cares, written once the materials the
 # moves lead into have theirs, and checked through the prober on every VERIFY-th slot
-if PROBE:
+if PROBE and STAGE == 'build':
     for _m in MATERIALS:
         _n = name(_m)
         rule:
@@ -321,11 +360,20 @@ if PROBE:
             params: m=_n.replace('-', ' '), policy=('seq' if sched(_n)[1] == 'seq' else 'par'),
                     drop=(f'rm -f {D}/wdl/{sub(_n)}-wdl-wtm{SUF} {D}/wdl/{sub(_n)}-wdl-btm{SUF}' if DROP_WDL and METRIC == 'dtm' else 'true')
             shell: '{ENGINE} convert {D} {params.m} {METRIC} {params.policy} verify={VERIFY} > {log} 2>&1 && touch {output} && {params.drop}'
+        if PACK and METRIC == 'dtm':
+            rule:
+                name: f'pack_{_n}'
+                input: probe_done(_n)
+                output: pack_file(_n)
+                log: f'{D}/probe/{METRIC}-pack/{sub(_n)}.log'
+                priority: PRIO[_n]
+                params: m=_n.replace('-', ' ')
+                shell: '{ENGINE} pack {D} {params.m} > {log} 2>&1'
 
 
 # selfcheck=1: every material, once built, as egdb_6x6's matverify: every slot of both sides from its files against its
 # successors (tbgen verify)
-if SELFCHECK:
+if SELFCHECK and STAGE == 'build':
     for _m in MATERIALS:
         _n = name(_m)
         rule:

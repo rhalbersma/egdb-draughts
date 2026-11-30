@@ -85,6 +85,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <atomic>
+#include <cstdio>
+#include <ctime>
 #include <execution>
 #include <filesystem>
 #include <cassert>
@@ -737,7 +739,71 @@ struct DepthCodes {
         std::uint8_t loss_code(int d) const { return std::uint8_t(dtm ? MATE - d / 2 : MATE - d); }
 };
 constexpr DepthCodes dtm_codes{ true, 245, 246 }, dtz_codes{ false, 123, 122 };  // DTM: 125 / 126; DTZ: 125 / 127
+// The gen log's passes (see the engine's sweeps): aligned columns, thousands separators, each line flushed when written
+// so that `tail -f` follows a build
+inline std::string thousands(std::uint64_t n)
+{
+        std::string const d = std::to_string(n);
+        std::string o;
+        for (std::size_t i = 0; i < d.size(); ++i) {
+                if (i != 0 && (d.size() - i) % 3 == 0) o += ',';
+                o += d[i];
+        }
+        return o;
+}
+
+inline std::string date_time()
+{
+        std::time_t const now = std::time(nullptr);
+        char buf[32];
+        std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M:%S", std::localtime(&now));
+        return buf;
+}
+
+class PassLog
+{
+        int tables_;
+        std::uint64_t decided_ = 0, capture_draws_ = 0;
+        std::vector<std::string> held_;                         // sweeps that decided nothing, not yet followed by one that did
+        static void put(std::string const& line) { std::fputs(line.c_str(), stdout); std::fputc('\n', stdout); std::fflush(stdout); }
+        static std::string line(std::string const& pass, std::string const& ply, int stm, char dir, std::uint64_t scanned, std::uint64_t losses, std::uint64_t wins, double s)
+        {
+                char buf[256];
+                std::snprintf(buf, sizeof buf, "%s %5s %4s  %c   %c  %15s %15s %15s %10.3f %13s", date_time().c_str(), pass.c_str(), ply.c_str(), stm ? 'B' : 'W', dir,
+                              thousands(scanned).c_str(), thousands(losses).c_str(), thousands(wins).c_str(), s, thousands(std::uint64_t(double(scanned) / std::max(s, 1e-6))).c_str());
+                return buf;
+        }
+public:
+        explicit PassLog(int tables) : tables_(tables)
+        {
+                char buf[256];
+                std::snprintf(buf, sizeof buf, "%-19s %5s %4s %4s %4s %15s %15s %15s %10s %13s", "date       time", "pass", "ply", "stm", "dir", "scanned", "losses", "wins", "s", "pos/s");
+                put(buf);
+        }
+        void pass0(int stm, std::uint64_t scanned, std::uint64_t losses, std::uint64_t wins, std::uint64_t draws, double s)
+        {
+                decided_ += losses + wins + draws; capture_draws_ += draws;
+                put(line("0", "-", stm, 'F', scanned, losses, wins, s) + "  (" + thousands(draws) + " capture draws)");
+        }
+        void sweep(int ply, int stm, bool forward, std::uint64_t scanned, std::uint64_t losses, std::uint64_t wins, double s)
+        {
+                decided_ += losses + wins;
+                std::string const l = line(std::to_string(ply + 1), std::to_string(ply), stm, forward ? 'F' : 'R', scanned, losses, wins, s);
+                if (losses + wins == 0) { held_.push_back(l); return; }
+                for (std::string const& h : held_) put(h);
+                held_.clear();
+                put(l);
+        }
+        void done(int plies, std::uint64_t positions, double s)
+        {
+                std::uint64_t const draws = positions - decided_ + capture_draws_;
+                put(date_time() + " done: " + std::to_string(plies) + " plies, " + thousands(positions) + " positions (" + std::to_string(tables_) + (tables_ == 1 ? " table" : " tables")
+                    + "), " + thousands(decided_ - capture_draws_) + " won or lost, " + thousands(draws) + " drawn (" + thousands(capture_draws_) + " with a capture), " + std::to_string(s).substr(0, std::to_string(s).find('.') + 4) + " s");
+        }
+};
+
 inline thread_local std::uint64_t wins_written = 0;             // per thread: wins written by the current block
+inline thread_local std::uint64_t wins_new = 0;                 // per thread: of those, positions not known to be won before (the log)
 enum class Dir { retro, forward };
 }
 
@@ -1329,6 +1395,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
 {
         using rtb::Dir;
         using rtb::wins_written;
+        using rtb::wins_new;
         bool const par = M.parity, X = M.exit_depths, ord = M.ordered;
         eng::Codec Z(Cells::bits, par, X);
         if (ord && Z.nwin < (par ? 3 : 5)) { std::cerr << "engine: " << Cells::bits << " bits are too few for this target" << std::endl; std::abort(); }
@@ -1396,7 +1463,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         auto const set_win_value = [&](Table const& t, std::uint64_t q, std::uint8_t v) {
                 std::uint8_t c = t[q];
                 while (weaker[c] || (faster && c > v && Z.won(c)))
-                        if (t.cells.cas(q, c, v)) { ++wins_written; return; }
+                        if (t.cells.cas(q, c, v)) { ++wins_written; wins_new += c != PAWN_WIN && !Z.won(c); return; }
         };
         auto const set_changed = [&](Table const& t, std::uint64_t q) {
                 std::uint8_t c = t[q];
@@ -1434,17 +1501,25 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 return wn < INF ? win_value(wn) : drawn ? std::uint16_t(0) : loss(l);
         };
 
+        // the log: a line per pass, written as the pass ends. pass 0 per side to move (its captures), then a sweep per
+        // ply: the positions it scanned, the losses of the side to move it found and the wins of the other side it
+        // marked (each position counted once, when it is first known to be won or lost), its direction (F forward,
+        // R retrograde). A sweep that decides nothing waits until the next one that does (trailing ones are dropped)
+        rtb::PassLog plog(n_tables);
         // pass 0, table by table (its blocks are the blocks of the sweeps, for the snapshot)
         auto const t0 = std::chrono::steady_clock::now();
         for (int stm = 0; stm < n_tables; ++stm) {
                 Table const& t = table[std::size_t(stm)];
                 auto const& cells = t.cells;
                 int const col = t.k;
+                auto const tp = std::chrono::steady_clock::now();
+                std::atomic<std::uint64_t> p0_loss{ 0 }, p0_win{ 0 }, p0_draw{ 0 };
                 snapz[col].resize(NB);
                 snap_mask[col].assign(NB, {});
                 snap_has[col].assign(256, 0);
                 for_blocks(policy, P, [&](std::uint64_t lo, std::uint64_t hi) {
                         int md = 0;
+                        std::uint64_t n_loss = 0, n_win = 0, n_draw = 0;
                         std::uint64_t const lo0 = lo;
                         std::vector<std::uint16_t> sdepth;
                         std::array<std::uint64_t, 8> wins_at{};         // this block's wins of depths below 8, the rest singly
@@ -1461,11 +1536,12 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                         else drawn = true;
                                         return true;
                                 });
-                                if (!any) { cells.put(id, loss_code(0)); continue; }
+                                if (!any) { cells.put(id, loss_code(0)); ++n_loss; continue; }
                                 if (wn < INF) {
                                         md = std::max(md, wn);
                                         if (wn < 8) ++wins_at[std::size_t(wn)];
                                         else if (wn < HMAX) std::atomic_ref<std::uint64_t>(hist[col][std::size_t(wn)]).fetch_add(1, std::memory_order_relaxed);
+                                        ++n_win;                                                         // (a PAWN_WIN is won: its depth may still shrink)
                                         if (!in || !X) { cells.put(id, win_code(wn)); continue; }      // decided
                                         cells.put(id, PAWN_WIN);                                     // provisional
                                         if (sdepth.empty()) sdepth.assign(hi - lo, 0);
@@ -1475,13 +1551,14 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                         continue;
                                 }
                                 if (!in) {
-                                        if (drawn) cells.put(id, CAPT_DRAW);
-                                        else { cells.put(id, loss_code(l)); md = std::max(md, l + 1); }
+                                        if (drawn) { cells.put(id, CAPT_DRAW); ++n_draw; }
+                                        else { cells.put(id, loss_code(l)); ++n_loss; md = std::max(md, l + 1); }
                                         continue;
                                 }
                                 if (drawn) cells.put(id, PAWN_DRAW);     // else UNKNOWN: its exits (if any) all lose
                         }
                         note_depth(md);
+                        p0_loss += n_loss; p0_win += n_win; p0_draw += n_draw;
                         for (std::size_t d = 0; d < 8; ++d)
                                 if (wins_at[d] != 0) std::atomic_ref<std::uint64_t>(hist[col][d]).fetch_add(wins_at[d], std::memory_order_relaxed);
                         if (!sdepth.empty()) {
@@ -1491,6 +1568,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 snap_bytes.fetch_add(z.size(), std::memory_order_relaxed);
                         }
                 });
+                plog.pass0(t.stm, P, p0_loss, p0_win, p0_draw, seconds_since(tp));
         }
         g_stats.pass0 += seconds_since(t0);
         auto const t1 = std::chrono::steady_clock::now();
@@ -1625,9 +1703,12 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 bool const mark = dir_next[opp] == Dir::retro;
                 bool const fwd = loss_phase && dir == Dir::forward;
                 forward_sweeps += fwd;
-                std::atomic<std::uint64_t> undecided_now{ 0 }, wins_now{ 0 };
+                std::atomic<std::uint64_t> undecided_now{ 0 }, wins_now{ 0 }, scanned_now{ 0 }, losses_now{ 0 }, new_wins_now{ 0 };
                 std::atomic<bool> work{ false };
+                auto const ts = std::chrono::steady_clock::now();
                 for_blocks(policy, P, [&](std::uint64_t lo, std::uint64_t hi) {
+                        std::uint64_t n_scan = 0, n_loss = 0;
+                        wins_new = 0;
                         std::uint16_t sbuf[block_size];
                         bool sb = false;
                         if (read_snap) {
@@ -1654,8 +1735,9 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         bool any = false;
                         auto const handle = [&](std::uint64_t q) {
                                 std::uint8_t c = cells.get(q);
-                                if (c == CHANGED) { if (loss_phase) { any = true; check_loss(own, other, q, ply); } }
-                                else if (c == UNKNOWN) { if (fwd && check_loss(own, other, q, ply)) any = true; }
+                                ++n_scan;
+                                if (c == CHANGED) { if (loss_phase) { any = true; n_loss += check_loss(own, other, q, ply); } }
+                                else if (c == UNKNOWN) { if (fwd && check_loss(own, other, q, ply)) { any = true; ++n_loss; } }
                                 else if (loss_phase && (c == cl || c == cl2)) {
                                         any = true;
                                         if (!ord) cells.put(q, LOST);
@@ -1678,11 +1760,15 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         cells.scan(lo, hi, codes, UNKNOWN, CHANGED, und, handle);
                         undecided_now.fetch_add(und, std::memory_order_relaxed);
                         wins_now.fetch_add(wins_written, std::memory_order_relaxed);
+                        scanned_now.fetch_add(n_scan, std::memory_order_relaxed);
+                        losses_now.fetch_add(n_loss, std::memory_order_relaxed);
+                        new_wins_now.fetch_add(wins_new, std::memory_order_relaxed);
                         if (any) work.store(true, std::memory_order_relaxed);
                 });
                 undecided[col] = undecided_now.load();
                 wins_into[opp] = wins_now.load();
                 idle = work.load() ? 0 : idle + 1;
+                plog.sweep(ply, own.stm, fwd, scanned_now, losses_now, new_wins_now, seconds_since(ts));
         };
         // the driver: the plies in turn, the sweep of the side ply mod 2 (White's at the even plies), its moves and
         // unmoves leading into the other side's table
@@ -1692,6 +1778,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 sweep(table[std::size_t(ply % 2)], table[std::size_t(1 - ply % 2)], ply);
         }
         double const t_sweeps = seconds_since(t1);
+        plog.done(ply, P * std::uint64_t(n_tables), seconds_since(t0));
 
         // the output: a cell's value from the cells (the last window), or for WON and LOST from the one snapshot that
         // has it. Unordered: no depths (placeholders until the wdl target writes wdl files only)

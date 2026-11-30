@@ -22,6 +22,11 @@
 #   wdl/<name>.wdl                  the outcome of each side to move, from the same values
 #   log/gen/<name>.log              the gen job's log (and with stats=1 <name>.stats)
 #   log/ver/<name>.log, <name>.ok   the ver job's log, and its marker once the probe files passed
+#   log/gen/<name>.fail             a failed job: the date and time, the exit status and the last lines of its log;
+#   log/ver/<name>.fail             removed when the job runs again (`ls <dir>/log/*/*.fail` lists the failures)
+# A failed gen leaves no probe files (Snakemake removes them); a failed ver leaves them in place for inspection, and
+# the materials that read them are not built. Run with --keep-going to build every material that does not depend on
+# a failed one.
 # Both probe files are RePair grammars over 4 KiB pages (syzygy_layouts/); the positions whose side to move has a
 # capture are left out (the lookup takes the best of the captures). Nothing else is written: there are no files between
 # the gen jobs other than the probe files. A gen needs the .dtm files of the materials its moves lead into; a ver needs
@@ -34,7 +39,7 @@
 # by tempi, then by configuration); granularity=material|tempi|configuration sets one for the run.
 #
 # usage (from the root of the repo; pieces=6v6: at most 6 pieces a side, pieces=12: every material of up to 12 pieces):
-#   snakemake -s tbgen/Snakefile --cores 10 --config engine=build/itbgen dir=data/international/6x6 pieces=6v6
+#   snakemake -s tbgen/Snakefile --cores 10 --keep-going --config engine=build/itbgen dir=data/international/6x6 pieces=6v6
 # The generic engine is the default; rounds=cell8|scan|frontier|rtb name an older loop.
 # policy=share (default): memory first, then cores. Every job claims its memory need; Snakemake runs as many side by
 # side as the budget and --cores allow. A job that claims the fraction f of the budget can have at most 1 / f jobs
@@ -233,6 +238,13 @@ rule all:
            + ([ver_done(name(m)) for m in MATERIALS] if VER else [])
 
 
+# a job's command: its log written, and on failure a .fail file next to the log (removed first, so that only the
+# latest attempt counts); the job still fails with the command's exit status
+# (the .fail path from {log} in the shell: the rule's own values are only read when the job runs, after this loop)
+def logged(cmd):
+    return ('f={log}; f="${{f%.log}}.fail"; rm -f "$f"; s=0; ' + cmd + ' > {log} 2>&1 || s=$?; '
+            'if [ $s -ne 0 ]; then {{ date "+%Y-%m-%d %H:%M:%S"; echo "exit $s"; tail -n 5 {log}; }} > "$f"; exit $s; fi')
+
 # one gen rule and one ver rule per material: Snakemake (8.30) accepts only constant priorities, so each material gets
 # its own rules with its claim and its critical-path priority. A ver has its gen's priority, so that it runs as soon as
 # the probe files are there
@@ -247,7 +259,7 @@ for _m in MATERIALS:
         priority: PRIO[_n]
         threads: sched(_n)[0]
         params: m=args(_n), policy=sched(_n)[1], gran=GRAN[_n]
-        shell: '{ENGINE} build {D} {params.m} dtm {params.policy} {ROUNDS} {ENGINE_OPTS} {SINK} {STATS} {params.gran} mem={resources.mem_mb} > {log} 2>&1'
+        shell: logged('{ENGINE} build {D} {params.m} dtm {params.policy} {ROUNDS} {ENGINE_OPTS} {SINK} {STATS} {params.gran} mem={resources.mem_mb}')
     if VER:
         rule:
             name: f'ver_{_n}'
@@ -258,4 +270,4 @@ for _m in MATERIALS:
             priority: PRIO[_n]
             threads: sched(_n)[0]
             params: m=args(_n), policy=sched(_n)[1]
-            shell: '{VER_ENGINE} {D} {params.m} {params.policy} > {log} 2>&1 && touch {output}'
+            shell: logged('{VER_ENGINE} {D} {params.m} {params.policy}') + '; touch {output}'

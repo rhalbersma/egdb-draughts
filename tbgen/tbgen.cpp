@@ -347,12 +347,17 @@ RawExtras load_xfile(std::string const& path)
 struct Input { std::uint8_t const* raw = nullptr; ZFile z; RawExtras x; };
 std::map<std::pair<Material, int>, Input> g_inputs;
 
+std::string g_input_dir;                                       // the finished materials' files, if not under g_dir (dcexp)
+// dcexp: a build or a check reads the other materials through dcx::lookup (a format that leaves positions out)
+bool g_dcx_inputs = false;
+namespace dcx { std::uint16_t lookup(Pos const& p0); }
+
 Input const& open_input(Material m, int kind)
 {
         auto it = g_inputs.find({ m, kind });
         if (it != g_inputs.end()) return it->second;
-        if (g_frozen) { std::cerr << "not opened before the passes: " << mat_path(g_dir, m, kind) << std::endl; std::abort(); }
-        std::string const path = mat_path(g_dir, m, kind);
+        std::string const path = mat_path(g_input_dir.empty() ? g_dir : g_input_dir, m, kind);
+        if (g_frozen) { std::cerr << "not opened before the passes: " << path << std::endl; std::abort(); }
         Input in;
         if (std::filesystem::exists(zpath(path))) in.z = open_zfile(path, file_size(m, kind));
         else {
@@ -643,6 +648,7 @@ public:
 std::uint16_t probe(Pos const& p0)
 {
         if ((p0.m[p0.stm] | p0.k[p0.stm]).empty()) return loss(0);                    // no pieces, no move
+        if (g_dcx_inputs && material_of(build_pos(p0)) != g_current) return dcx::lookup(p0);
         Pos const p = build_pos(p0);
         Material const m = material_of(p);
         std::uint64_t const i = mat_index(m).index(p);
@@ -4501,6 +4507,171 @@ bool pk_verify(std::string const& dir, Material c, ExecutionPolicy const& policy
         return true;
 }
 
+// dcexp <dir> n: an experiment on which positions a file may leave out (don't-cares), in the build format (dtm, one byte
+// per position, both sides to move, zstd level 3 in 4 KiB blocks), for every material of the store <dir> (its build
+// files, kept). Three formats: neither (every position stored: the build files), side (the positions where the side
+// to move has a capture left out), either (where either side has a capture). A left-out position is filled with the
+// value before it (runs extend). Per format:
+//   size     the compressed bytes against one byte per position (the table in RAM); written to <dir>/dcexp/<format>/
+//   verify   every position of every material from its moves, the other materials read from that format's files, a
+//            left-out position resolved by searching its moves in the same format (depth at most 64 plies; a deeper
+//            one is counted as given up), the material's own values from memory; must equal the stored value
+namespace dcx {
+int mode = 0;                                                   // 0 neither, 1 side, 2 either
+bool left_out(Pos const& p)
+{
+        if (mode == 0) return false;
+        if (has_capture(p)) return true;
+        if (mode == 1) return false;
+        Pos o = p; o.stm = 1 - p.stm;
+        return has_capture(o);
+}
+thread_local std::uint64_t searched = 0, gave_up = 0;
+thread_local int depth = 0;
+std::uint16_t lookup(Pos const& p0);
+std::uint16_t search(Pos const& p0)
+{
+        ++searched;
+        if (++depth > 64) { --depth; ++gave_up; return 0; }
+        std::uint16_t best = loss(0);
+        bool first = true;
+        for_each_move(pad_pos(p0), [&](MoveRef const& m) {
+                Move const mv = to_move(p0, m);
+                std::uint16_t const v = dcx::lookup(mv.next);
+                std::uint16_t const x = is_loss(v) ? win(plies(v) + 1) : is_win(v) ? loss(plies(v) + 1) : 0;
+                best = first ? x : better(best, x);
+                first = false;
+                return true;
+        });
+        --depth;
+        return best;
+}
+std::uint16_t lookup(Pos const& p0)                             // the value from the files of the format
+{
+        if ((p0.m[p0.stm] | p0.k[p0.stm]).empty()) return loss(0);
+        if (left_out(p0)) return search(p0);
+        Pos const p = build_pos(p0);
+        Material const m = material_of(p);
+        return from_depth(Metric::dtm, input_depth(m, BYTES + p.stm, mat_index(m).index(p)), 0);
+}
+}       // namespace dcx
+
+bool dc_experiment(std::string const& dir, int n)
+{
+        g_metric = Metric::dtm;
+        std::vector<Material> mats = stored_materials_up_to(n);
+        for (Material const m : mats) { mat_index(m); mat_index(mirror_of(m)); }
+        std::uint64_t raw = 0;
+        for (Material const m : mats) raw += std::uint64_t(sides(m)) * mat_index(m).size;
+        static char const* const name[3] = { "neither", "side", "either" };
+        std::cout << "dcexp " << dir << " to " << n << " pieces: " << mats.size() << " materials, " << raw << " positions as built (one byte each in RAM)" << std::endl;
+        for (int mode = 0; mode < 3; ++mode) {
+                dcx::mode = mode;
+                std::string const out = dir + "/dcexp/" + name[mode];
+                // the files of the format
+                auto const t0 = std::chrono::steady_clock::now();
+                std::uint64_t bytes = 0, left = 0;
+                for (Material const c : mats) {
+                        MatIndex const& mi = mat_index(c);
+                        g_dir = dir;
+                        for (int s = 0; s < sides(c); ++s) {
+                                std::vector<std::uint16_t> const d = load_side_depths(dir, c, s);
+                                std::vector<std::uint8_t> b(mi.size);
+                                std::vector<std::uint8_t> lo(mi.size);
+                                std::for_each(std::execution::par, b.begin(), b.end(), [&](std::uint8_t& x) {
+                                        std::uint64_t const i = std::uint64_t(&x - b.data());
+                                        Pos p; mi.pos(i, s, p);
+                                        lo[i] = dcx::left_out(p);
+                                });
+                                Extras ex;
+                                std::uint8_t prev = 0;
+                                for (std::uint64_t i = 0; i < mi.size; ++i) {
+                                        if (lo[i]) { b[i] = prev; ++left; continue; }
+                                        int const dd = d[i];
+                                        if (dd < g_esc) b[i] = std::uint8_t(dd);
+                                        else { b[i] = std::uint8_t(g_esc + (dd - g_esc) / ZRANGE); ex.emplace_back(i, std::uint8_t((dd - g_esc) % ZRANGE)); }
+                                        prev = b[i];
+                                }
+                                std::string const path = mat_path(out, c, BYTES + s);
+                                std::filesystem::create_directories(std::filesystem::path(path).parent_path());
+                                compress_buffer(b.data(), mi.size, path, std::execution::par, &ex, g_esc, 3);
+                                bytes += std::filesystem::file_size(zpath(path));
+                        }
+                }
+                double const t_write = seconds_since(t0);
+                // the verification from the format's files
+                g_inputs.clear();
+                g_dir = out;
+                for (Material const m : mats)
+                        for (int s = 0; s < sides(m); ++s) open_input(m, BYTES + s);
+                g_frozen = true;
+                std::atomic<std::uint64_t> checked{ 0 }, bad{ 0 }, searched{ 0 }, gave_up{ 0 };
+                auto const t1 = std::chrono::steady_clock::now();
+                for (Material const c : mats) {
+                        MatIndex const& mi = mat_index(c);
+                        g_frozen = false; g_dir = dir;
+                        std::array<std::vector<std::uint16_t>, 2> own;
+                        for (int s = 0; s < sides(c); ++s) own[std::size_t(s)] = load_side_depths(dir, c, s);
+                        g_dir = out; g_frozen = true;
+                        auto const own_value = [&](Pos const& p0) {
+                                Pos const p = build_pos(p0);
+                                return from_depth(Metric::dtm, own[std::size_t(p.stm)][mi.index(p)], 0);
+                        };
+                        for (int s = 0; s < sides(c); ++s)
+                                for_blocks(std::execution::par, mi.size, [&](std::uint64_t a, std::uint64_t b) {
+                                        dcx::searched = dcx::gave_up = 0;
+                                        std::uint64_t k = 0, e = 0;
+                                        for (std::uint64_t i = a; i < b; ++i) {
+                                                Pos p; mi.pos(i, s, p);
+                                                std::uint16_t best = loss(0);
+                                                bool first = true;
+                                                for_each_move(pad_pos(p), [&](MoveRef const& m) {
+                                                        Move const mv = to_move(p, m);
+                                                        std::uint16_t const v = material_of(build_pos(mv.next)) == c ? own_value(mv.next) : dcx::lookup(mv.next);
+                                                        std::uint16_t const x = is_loss(v) ? win(plies(v) + 1) : is_win(v) ? loss(plies(v) + 1) : 0;
+                                                        best = first ? x : better(best, x);
+                                                        first = false;
+                                                        return true;
+                                                });
+                                                ++k;
+                                                e += best != from_depth(Metric::dtm, own[std::size_t(s)][i], 0);
+                                        }
+                                        checked += k; bad += e; searched += dcx::searched; gave_up += dcx::gave_up;
+                                });
+                }
+                g_frozen = false;
+                double const t_verify = seconds_since(t1);
+                // the builds of the materials of n pieces, their inputs from the format's files; the files they write must
+                // equal the build files of <dir>
+                std::string const scratch = dir + "/dcexp/gen";
+                g_input_dir = out; g_dcx_inputs = true;
+                std::uint64_t gen_bad = 0, gen_n = 0;
+                auto const t2 = std::chrono::steady_clock::now();
+                for (Material const c : mats) {
+                        if (c.pieces() != n) continue;
+                        g_inputs.clear();                               // every material: a search may go further than the successors
+                        for (Material const m : mats)
+                                if (m != c) for (int s = 0; s < sides(m); ++s) open_input(m, BYTES + s);
+                        std::cout.setstate(std::ios::failbit);          // the build's own lines
+                        bool const ok = build_material(scratch, c, std::execution::par);
+                        std::cout.clear();
+                        if (!ok) { std::cerr << "dcexp: the build of " << c.name() << " failed" << std::endl; return false; }
+                        ++gen_n;
+                        for (int s = 0; s < sides(c); ++s)
+                                if (load_side_depths(scratch, c, s) != load_side_depths(dir, c, s)) ++gen_bad;
+                }
+                double const t_gen = seconds_since(t2);
+                g_input_dir.clear(); g_dcx_inputs = false; g_inputs.clear();
+                std::filesystem::remove_all(scratch);
+                std::cout << name[mode] << ": gen of the " << gen_n << " materials of " << n << " pieces, inputs from these files: " << t_gen << " s, "
+                          << gen_bad << " files differ from the build files" << std::endl;
+                std::cout << name[mode] << ": " << bytes << " bytes (" << 100.0 * double(bytes) / double(raw) << " % of RAM), " << left << " positions left out ("
+                          << 100.0 * double(left) / double(raw) << " %), written in " << t_write << " s; verify " << checked.load() << " positions in " << t_verify
+                          << " s, " << searched.load() << " searches, " << gave_up.load() << " given up, " << bad.load() << " differ" << std::endl;
+        }
+        return true;
+}
+
 // pgorder <dir> n: would another order of the index compress better? The joint index is a product of three digits: the
 // men configuration M (most significant), the white kings Kw and the black kings Kb (least). For each of the six orders
 // of the digits, every sub-table's values are put in that order, its don't-cares (recomputed from the positions) are
@@ -5153,6 +5324,7 @@ int main(int argc, char* argv[])
         if (a.size() == 3 && a[0] == "pgconvert") return pg_convert(a[1], parse_pieces(a[2]), std::execution::par) ? 0 : 1;
         if (a.size() == 3 && a[0] == "pgorder") return pg_order(a[1], parse_pieces(a[2]), std::execution::par) ? 0 : 1;
         if (a.size() == 3 && a[0] == "pgorder2") return pg_order2(a[1], parse_pieces(a[2]), std::execution::par) ? 0 : 1;
+        if (a.size() == 3 && a[0] == "dcexp") return dc_experiment(a[1], parse_pieces(a[2])) ? 0 : 1;
         if (a.size() == 3 && a[0] == "pgpack") return pg_pack(a[1], parse_pieces(a[2]), std::execution::par) ? 0 : 1;
         if ((a.size() == 6 || a.size() == 7) && (a[0] == "pack" || a[0] == "pkverify")) {        // <dir> wp bp wm bm [seq|par]
                 int const wp = std::stoi(a[2]), bp = std::stoi(a[3]), wm = std::stoi(a[4]), bm = std::stoi(a[5]);

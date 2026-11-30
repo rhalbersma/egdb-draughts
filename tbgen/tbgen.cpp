@@ -114,6 +114,29 @@ template<class T> using FlatSet = boost::container::flat_set<T>;
 
 namespace {
 
+// ---------------------------------------------------------------- the logs: numbers that read at a glance
+
+// a number with thousands separators: 63836439921 -> 63,836,439,921
+inline std::string thousands(std::uint64_t n)
+{
+        std::string const d = std::to_string(n);
+        std::string o;
+        for (std::size_t i = 0; i < d.size(); ++i) {
+                if (i != 0 && (d.size() - i) % 3 == 0) o += ',';
+                o += d[i];
+        }
+        return o;
+}
+
+// a duration: 0.2 s, 96.2 s, 2 min 13 s, 1 h 05 min 13 s
+std::string duration(double s)
+{
+        if (s < 59.95) return std::format("{:.1f} s", s);              // below what rounds to 60.0
+        auto const t = std::uint64_t(s + 0.5);
+        if (t < 3600) return std::format("{} min {:02} s", t / 60, t % 60);
+        return std::format("{} h {:02} min {:02} s", t / 3600, t / 60 % 60, t % 60);
+}
+
 // ---------------------------------------------------------------- values
 
 constexpr std::uint16_t win(int n) { return std::uint16_t(2 * n); }
@@ -739,19 +762,8 @@ struct DepthCodes {
         std::uint8_t loss_code(int d) const { return std::uint8_t(dtm ? MATE - d / 2 : MATE - d); }
 };
 constexpr DepthCodes dtm_codes{ true, 245, 246 }, dtz_codes{ false, 123, 122 };  // DTM: 125 / 126; DTZ: 125 / 127
-// The gen log's passes (see the engine's sweeps): aligned columns, thousands separators, each line flushed when written
-// so that `tail -f` follows a build
-inline std::string thousands(std::uint64_t n)
-{
-        std::string const d = std::to_string(n);
-        std::string o;
-        for (std::size_t i = 0; i < d.size(); ++i) {
-                if (i != 0 && (d.size() - i) % 3 == 0) o += ',';
-                o += d[i];
-        }
-        return o;
-}
-
+// The gen log's passes (see the engine's sweeps): aligned columns, thousands separators (thousands, above), each line
+// flushed when written so that `tail -f` follows a build
 inline std::string date_time()
 {
         std::time_t const now = std::time(nullptr);
@@ -1824,9 +1836,9 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 });
         if (left.load() != 0) { std::cerr << "engine: " << left.load() << " positions left undecided or without a value" << std::endl; std::abort(); }
         g_stats.rounds += seconds_since(t1);
-        std::cout << "engine steps (" << Cells::bits << " bits, " << (n_tables == 1 ? "one table" : "two tables") << ", table " << store.bytes() << " bytes): sweeps " << t_sweeps << " s (" << ply << " plies, "
-                  << forward_sweeps << " forward, " << snaps.size() << " reductions " << t_reduce << " s), output " << seconds_since(t3)
-                  << " s, snapshot " << snap_bytes.load() << " bytes" << std::endl;
+        std::cout << "engine steps (" << Cells::bits << " bits, " << (n_tables == 1 ? "one table" : "two tables") << ", table " << thousands(store.bytes()) << " bytes): sweeps " << duration(t_sweeps) << " (" << ply << " plies, "
+                  << forward_sweeps << " forward, " << snaps.size() << " reductions " << duration(t_reduce) << "), output " << duration(seconds_since(t3))
+                  << ", snapshot " << thousands(snap_bytes.load()) << " bytes" << std::endl;
 }
 
 template<class ExecutionPolicy>
@@ -2966,7 +2978,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
                 std::uint64_t const r0 = to_mb(need.rung0), r1 = to_mb(need.rung1);
                 if (g_sink_auto) g_group_files = !(g_mem_mb == 0 || r0 <= g_mem_mb);
                 std::uint64_t const used = g_group_files ? r1 : r0;
-                std::cout << "memory: claim " << g_mem_mb << " MB, rung 0 (" << (g_byte_sink ? "bytes" : "array") << ") " << r0 << " MB, rung 1 (group files) " << r1
+                std::cout << "memory: claim " << thousands(g_mem_mb) << " MB, rung 0 (" << (g_byte_sink ? "bytes" : "array") << ") " << thousands(r0) << " MB, rung 1 (group files) " << thousands(r1)
                           << " MB: " << (g_group_files ? "group files" : g_byte_sink ? "bytes" : "array");
                 if (g_mem_mb != 0 && used > g_mem_mb) std::cout << " (over the claim: needs a lower rung, not implemented yet)";
                 std::cout << std::endl;
@@ -3036,12 +3048,12 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         double const sec = seconds_since(t0);
         if (one_sided(c)) { wins[1] = wins[0].load(); losses[1] = losses[0].load(); }    // Black to move: the mirror images
         std::cout << "material " << probe_name(c) << " " << metric_name() << (g_group_files ? " group files" : g_byte_sink ? " bytes" : " array") << ": "
-                  << groups.size() << " groups, " << positions << " positions, " << mi.size << " slots, wins " << wins[0].load() << " / "
-                  << wins[1].load() << ", losses " << losses[0].load() << " / " << losses[1].load() << " (White / Black to move), longest " << longest.load()
-                  << " plies, peak RSS " << std::max(peak_solve, peak_write) << " MB, " << sec << " s" << std::endl;
-        std::cout << "probe files " << probe_path(dir, c, "dtm") << " " << pw.dtm_bytes << " bytes, " << probe_path(dir, c, "wdl") << " " << pw.wdl_bytes << " bytes ("
-                  << pw.left_out << " capture positions left out): solve " << t_solve << " s, peak RSS " << peak_solve << " MB; probe files " << t_write << " s, peak RSS "
-                  << peak_write << " MB, RePair passes on disk " << pw.disk_passes << " (" << pw.disk_bytes << " bytes)" << std::endl;
+                  << thousands(groups.size()) << " groups, " << thousands(positions) << " positions, " << thousands(mi.size) << " slots, wins " << thousands(wins[0].load()) << " / "
+                  << thousands(wins[1].load()) << ", losses " << thousands(losses[0].load()) << " / " << thousands(losses[1].load()) << " (White / Black to move), longest " << longest.load()
+                  << " plies, peak RSS " << thousands(std::max(peak_solve, peak_write)) << " MB, " << duration(sec) << std::endl;
+        std::cout << "probe files " << probe_path(dir, c, "dtm") << " " << thousands(pw.dtm_bytes) << " bytes, " << probe_path(dir, c, "wdl") << " " << thousands(pw.wdl_bytes) << " bytes ("
+                  << thousands(pw.left_out) << " capture positions left out): solve " << duration(t_solve) << ", peak RSS " << thousands(peak_solve) << " MB; probe files " << duration(t_write) << ", peak RSS "
+                  << thousands(peak_write) << " MB, RePair passes on disk " << pw.disk_passes << " (" << thousands(pw.disk_bytes) << " bytes)" << std::endl;
         print_stats(c, positions, groups.size(), sec);
         return true;
 }
@@ -3075,7 +3087,9 @@ std::vector<Material> stored_materials_up_to(int n)
         return out;
 }
 
-// plan: the jobs of a run to n pieces and their memory needs (the Snakefile reads the table), and a summary as comments
+// plan: the jobs of a run to n pieces and their memory needs, and a summary as a comment. Piped or captured (the
+// Snakefile, src/egdb_layout.py) it is a tab-separated table; on a terminal the same columns aligned, numbers
+// right-aligned with thousands separators
 void print_plan(std::vector<Material> const& mats)
 {
         std::map<Material, std::vector<Material>> reads, readers;
@@ -3083,16 +3097,44 @@ void print_plan(std::vector<Material> const& mats)
         for (Material const c : mats)
                 for (Material const m : successors_of(c))
                         if (in.contains(m)) { reads[c].push_back(m); readers[m].push_back(c); }
-        std::cout << "#material\tper_side\tpositions\tgroups\tmax_group\trung0_mb\trung1_mb\treads\tread_by\n";
+        constexpr std::size_t K = 9;
+        std::array<std::string, K> const head{ "material", "per_side", "positions", "groups", "max_group", "rung0_mb", "rung1_mb", "reads", "read_by" };
+        std::vector<std::pair<std::string, std::array<std::uint64_t, K - 1>>> rows;
         std::uint64_t total = 0, n_one = 0;
         for (Material const c : mats) {
                 MemoryNeed const m = memory_need(c);
-                std::cout << probe_name(c) << '\t' << m.slots << '\t' << m.positions << '\t' << m.groups << '\t' << m.max_group << '\t' << to_mb(m.rung0) << '\t' << to_mb(m.rung1)
-                          << '\t' << reads[c].size() << '\t' << readers[c].size() << '\n';
+                rows.push_back({ probe_name(c), { m.slots, m.positions, m.groups, m.max_group, to_mb(m.rung0), to_mb(m.rung1), reads[c].size(), readers[c].size() } });
                 total += std::uint64_t(sides(c)) * mat_index(c).size;
                 n_one += one_sided(c);
         }
-        std::cout << "# jobs: " << mats.size() << " materials, " << total << " positions (" << n_one << " materials are their own mirror image: White to move only)" << std::endl;
+        bool const tty = isatty(STDOUT_FILENO);
+        auto const num = [&](std::uint64_t n) { return tty ? thousands(n) : std::to_string(n); };
+        if (!tty) {
+                std::cout << '#' << head[0];
+                for (std::size_t k = 1; k < K; ++k) std::cout << '\t' << head[k];
+                std::cout << '\n';
+                for (auto const& [name, v] : rows) {
+                        std::cout << name;
+                        for (auto const x : v) std::cout << '\t' << x;
+                        std::cout << '\n';
+                }
+        } else {
+                std::array<std::size_t, K> w;
+                for (std::size_t k = 0; k < K; ++k) w[k] = head[k].size();
+                for (auto const& [name, v] : rows) {
+                        w[0] = std::max(w[0], name.size());
+                        for (std::size_t k = 1; k < K; ++k) w[k] = std::max(w[k], num(v[k - 1]).size());
+                }
+                std::cout << std::format("{:<{}}", head[0], w[0]);
+                for (std::size_t k = 1; k < K; ++k) std::cout << std::format("  {:>{}}", head[k], w[k]);
+                std::cout << '\n';
+                for (auto const& [name, v] : rows) {
+                        std::cout << std::format("{:<{}}", name, w[0]);
+                        for (std::size_t k = 1; k < K; ++k) std::cout << std::format("  {:>{}}", num(v[k - 1]), w[k]);
+                        std::cout << '\n';
+                }
+        }
+        std::cout << "# jobs: " << mats.size() << " materials, " << num(total) << " positions (" << n_one << " materials are their own mirror image: White to move only)" << std::endl;
 }
 
 // dtm: every value equals egdb_6x6's DTM; dtc, dtz: the same wins and losses as egdb_6x6; all: every value equals its
@@ -3543,9 +3585,9 @@ bool tbver_material(std::string const& dir, Material c, ExecutionPolicy const& p
         g_frozen = false;
         g_sink = nullptr;
         bool const ok = bad_s == 0 && bad_w == 0 && !sink.beyond();
-        std::cout << "tbver " << probe_name(c) << " dtm: " << checked.load() << " positions checked against their moves (stored " << n_stored.load() << ", captures "
-                  << n_capture.load() << (ns == 1 ? ", one side: the other its mirror image" : "") << "), " << bad_s.load() << " differ from their moves, "
-                  << bad_w.load() << " stored outcomes differ from the .wdl, " << seconds_since(t0) << " s, peak RSS " << peak_rss_mb() << " MB"
+        std::cout << "tbver " << probe_name(c) << " dtm: " << thousands(checked.load()) << " positions checked against their moves (stored " << thousands(n_stored.load()) << ", captures "
+                  << thousands(n_capture.load()) << (ns == 1 ? ", one side: the other its mirror image" : "") << "), " << thousands(bad_s.load()) << " differ from their moves, "
+                  << thousands(bad_w.load()) << " stored outcomes differ from the .wdl, " << duration(seconds_since(t0)) << ", peak RSS " << thousands(peak_rss_mb()) << " MB"
                   << (ok ? ", ok" : ", DIFFERENCES") << std::endl;
         return ok;
 }

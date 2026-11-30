@@ -809,7 +809,10 @@ public:
         void done(int plies, std::uint64_t positions, double s)
         {
                 std::uint64_t const draws = positions - decided_ + capture_draws_;
-                put(date_time() + " done: " + std::to_string(plies) + " plies, " + thousands(positions) + " positions (" + std::to_string(tables_) + (tables_ == 1 ? " table" : " tables")
+                // plies is the number of sweeps run (plies 0 to plies - 1), the last ones confirming that nothing more is decided;
+                // those are the held lines never printed, so say how many there were (the longest win is the material line's)
+                std::string const trailing = held_.empty() ? "" : " (the last " + std::to_string(held_.size()) + " decided nothing, not shown)";
+                put(date_time() + " done: " + std::to_string(plies) + " sweeps" + trailing + ", " + thousands(positions) + " positions (" + std::to_string(tables_) + (tables_ == 1 ? " table" : " tables")
                     + "), " + thousands(decided_ - capture_draws_) + " won or lost, " + thousands(draws) + " drawn (" + thousands(capture_draws_) + " with a capture), " + std::to_string(s).substr(0, std::to_string(s).find('.') + 4) + " s");
         }
 };

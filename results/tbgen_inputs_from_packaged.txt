@@ -1,0 +1,39 @@
+# ctbgen (English checkers 6x6), dtm, 8-piece materials built with par threads=4 on 4 cores at 2.1 GHz, three alternating rounds.
+# inputs 'build': the finished materials read from their zstd build files (the builder as it is).
+# inputs 'probe': an experiment (not in the source): every lookup through the prober into the packaged probe files.
+# The files written are byte-identical in both modes (the last column: a checksum of the material's build files).
+# round | material | inputs | exit | seconds: pass 0, sweeps and output, whole build; peak RSS in MB | checksum
+1 | 04 04 02 02 | build | exit 0 | pass0 3.3 sweeps+ 7.4 total 11.2 rss 262 | f34d73533451
+1 | 04 04 02 02 | probe | exit 0 | pass0 95.8 sweeps+ 11.5 total 107.9 rss 273 | f34d73533451
+1 | 04 04 01 02 | build | exit 0 | pass0 6.2 sweeps+ 12.0 total 19.0 rss 344 | 331d81133f2f
+1 | 04 04 01 02 | probe | exit 0 | pass0 172.5 sweeps+ 24.3 total 197.6 rss 343 | 331d81133f2f
+1 | 03 05 01 02 | build | exit 0 | pass0 5.3 sweeps+ 9.6 total 15.6 rss 350 | 07ce6794a6bf
+1 | 03 05 01 02 | probe | exit 0 | pass0 134.8 sweeps+ 27.8 total 163.4 rss 341 | 07ce6794a6bf
+1 | 04 04 00 01 | build | exit 0 | pass0 1.3 sweeps+ 2.3 total 3.8 rss 77 | 2a214aa79a65
+1 | 04 04 00 01 | probe | exit 0 | pass0 39.1 sweeps+ 3.6 total 42.9 rss 180 | 2a214aa79a65
+2 | 04 04 02 02 | build | exit 0 | pass0 3.3 sweeps+ 7.6 total 11.4 rss 262 | f34d73533451
+2 | 04 04 02 02 | probe | exit 0 | pass0 97.3 sweeps+ 9.0 total 106.8 rss 272 | f34d73533451
+2 | 04 04 01 02 | build | exit 0 | pass0 5.2 sweeps+ 9.8 total 15.9 rss 344 | 331d81133f2f
+2 | 04 04 01 02 | probe | exit 0 | pass0 157.6 sweeps+ 22.6 total 181.1 rss 340 | 331d81133f2f
+2 | 03 05 01 02 | build | exit 0 | pass0 5.0 sweeps+ 8.8 total 14.5 rss 349 | 07ce6794a6bf
+2 | 03 05 01 02 | probe | exit 0 | pass0 128.8 sweeps+ 26.4 total 155.9 rss 341 | 07ce6794a6bf
+2 | 04 04 00 01 | build | exit 0 | pass0 1.3 sweeps+ 2.2 total 3.7 rss 78 | 2a214aa79a65
+2 | 04 04 00 01 | probe | exit 0 | pass0 36.8 sweeps+ 3.4 total 40.5 rss 180 | 2a214aa79a65
+3 | 04 04 02 02 | build | exit 0 | pass0 3.0 sweeps+ 6.9 total 10.4 rss 262 | f34d73533451
+3 | 04 04 02 02 | probe | exit 0 | pass0 89.4 sweeps+ 8.7 total 98.6 rss 274 | f34d73533451
+3 | 04 04 01 02 | build | exit 0 | pass0 5.1 sweeps+ 9.0 total 14.9 rss 344 | 331d81133f2f
+3 | 04 04 01 02 | probe | exit 0 | pass0 150.5 sweeps+ 21.5 total 172.8 rss 342 | 331d81133f2f
+3 | 03 05 01 02 | build | exit 0 | pass0 4.9 sweeps+ 8.9 total 14.6 rss 350 | 07ce6794a6bf
+3 | 03 05 01 02 | probe | exit 0 | pass0 131.9 sweeps+ 27.4 total 160.0 rss 345 | 07ce6794a6bf
+3 | 04 04 00 01 | build | exit 0 | pass0 1.3 sweeps+ 2.3 total 3.7 rss 78 | 2a214aa79a65
+3 | 04 04 00 01 | probe | exit 0 | pass0 37.7 sweeps+ 3.6 total 41.5 rss 179 | 2a214aa79a65
+#
+# zstd level of the build files (EGDB_ZLEVEL), the two dtm files of a material: bytes, seconds writing, whole build
+level 3 04 04 02 02: dtm bytes 31003334, write 0.492294 s, total 11.490585495 s
+level 3 04 04 01 02: dtm bytes 49011240, write 0.835434 s, total 15.921204935 s
+level 9 04 04 02 02: dtm bytes 30762938, write 0.814542 s, total 11.360987952 s
+level 9 04 04 01 02: dtm bytes 48619353, write 1.26361 s, total 15.942529480 s
+level 19 04 04 02 02: dtm bytes 29246151, write 2.32723 s, total 13.134705738 s
+level 19 04 04 01 02: dtm bytes 46357609, write 3.71469 s, total 18.723361119 s
+#
+# the store through 8 pieces with its build files kept: dtm 763 MB, wdl 105 MB; probe files 203 MB (zstd), 196 MB (packaged)

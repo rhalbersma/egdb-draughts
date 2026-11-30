@@ -1,0 +1,196 @@
+BUILT
+check a c0: 0 failures
+check a d0: 0 failures
+check b c0: 0 failures
+check b d0: 0 failures
+check c c0: 0 failures
+check c d0: 0 failures
+check d c0: 0 failures
+check d d0: 0 failures
+check e c0: 0 failures
+check e d0: 0 failures
+check f c0: 0 failures
+check f d0: 0 failures
+pgpack checkers b: e value), 490311444 positions looked up, 0 differ, 36.304 s
+pgpack checkers c: e value), 490311444 positions looked up, 0 differ, 37.1025 s
+pgpack checkers d: e value), 490311444 positions looked up, 0 differ, 39.3212 s
+pgpack checkers e: e value), 490311444 positions looked up, 0 differ, 34.5651 s
+pgpack checkers f: e value), 490311444 positions looked up, 0 differ, 34.5159 s
+== where in the line
+chess-c0 uniform: line scan, 6000000 lookups: symbols inspected on average 21.51; share by group of 8: 19.0% 19.1% 19.0% 19.1% 19.0% 4.8%; the first symbol 2.4%
+chess-c0 trace: line scan, 5928888 lookups: symbols inspected on average 21.46; share by group of 8: 19.2% 19.1% 18.9% 19.1% 18.9% 4.8%; the first symbol 2.4%
+chess-d0 uniform: line scan, 6000000 lookups: symbols inspected on average 22.35; share by group of 8: 18.4% 18.4% 18.4% 18.4% 18.4% 7.2%; the first symbol 2.3%
+ctbgen uniform: line scan, 7400932 lookups: symbols inspected on average 17.15; share by group of 8: 31.1% 25.9% 13.8% 13.5% 12.8% 3.0%; the first symbol 3.8%
+ctbgen walk: line scan, 3901723 lookups: symbols inspected on average 16.78; share by group of 8: 32.4% 26.2% 13.1% 13.2% 12.4% 2.7%; the first symbol 3.8%
+itbgen uniform: line scan, 23094500 lookups: symbols inspected on average 18.92; share by group of 8: 27.3% 20.8% 15.9% 16.4% 15.8% 3.7%; the first symbol 4.8%
+itbgen walk: line scan, 5938704 lookups: symbols inspected on average 18.59; share by group of 8: 28.2% 21.3% 15.8% 16.0% 15.2% 3.6%; the first symbol 4.6%
+== timing
+chess-c0 uniform a 598.608 625
+chess-c0 trace a 242.656 196
+chess-d0 uniform a 357.672 386
+chess-c0 uniform b 567.72 600
+chess-c0 trace b 240.088 200
+chess-d0 uniform b 378.945 388
+chess-c0 uniform c 589.148 604
+chess-c0 trace c 268.974 215
+chess-d0 uniform c 379.583 434
+chess-c0 uniform d 622.754 617
+chess-c0 trace d 271.774 216
+chess-d0 uniform d 375.856 417
+chess-c0 uniform e 613.795 624
+chess-c0 trace e 258 214
+chess-d0 uniform e 399.483 452
+chess-c0 uniform f 724.428 697
+chess-c0 trace f 310.879 223
+chess-d0 uniform f 397.962 445
+chess-c0 uniform a 635.836 649
+chess-c0 trace a 246.473 225
+chess-d0 uniform a 440.709 426
+chess-c0 uniform b 718.008 697
+chess-c0 trace b 305.008 238
+chess-d0 uniform b 408.614 451
+chess-c0 uniform c 731.914 679
+chess-c0 trace c 267.956 217
+chess-d0 uniform c 415.883 469
+chess-c0 uniform d 634.042 636
+chess-c0 trace d 241.396 200
+chess-d0 uniform d 423.668 393
+chess-c0 uniform e 657.394 624
+chess-c0 trace e 238.559 194
+chess-d0 uniform e 349.715 387
+chess-c0 uniform f 591.962 585
+chess-c0 trace f 228.196 181
+chess-d0 uniform f 368.285 363
+chess-c0 uniform a 580.976 599
+chess-c0 trace a 244.924 204
+chess-d0 uniform a 354.74 383
+chess-c0 uniform b 573.16 627
+chess-c0 trace b 245.426 209
+chess-d0 uniform b 372.177 377
+chess-c0 uniform c 582.411 611
+chess-c0 trace c 248.144 202
+chess-d0 uniform c 374.878 403
+chess-c0 uniform d 637.707 636
+chess-c0 trace d 232.693 188
+chess-d0 uniform d 394.219 392
+chess-c0 uniform e 616.324 632
+chess-c0 trace e 242.122 201
+chess-d0 uniform e 362.87 390
+chess-c0 uniform f 600.519 601
+chess-c0 trace f 260.445 211
+chess-d0 uniform f 338.618 359
+chess-c0 uniform a 563.705 619
+chess-c0 trace a 251.382 189
+chess-d0 uniform a 358.858 372
+chess-c0 uniform b 597.246 610
+chess-c0 trace b 250.783 193
+chess-d0 uniform b 356.964 395
+chess-c0 uniform c 592.704 641
+chess-c0 trace c 254.607 210
+chess-d0 uniform c 410.082 416
+chess-c0 uniform d 607.73 600
+chess-c0 trace d 246.745 192
+chess-d0 uniform d 393.209 463
+chess-c0 uniform e 598.693 663
+chess-c0 trace e 274.923 201
+chess-d0 uniform e 377.971 412
+chess-c0 uniform f 620.124 603
+chess-c0 trace f 246.226 193
+chess-d0 uniform f 381.484 365
+ctbgen uniform a 286.164 1121279 857 
+ctbgen uniform b 313.472 1049500 916 
+ctbgen uniform c 329.292 934084 1031 
+ctbgen uniform d 271.686 1203394 796 
+ctbgen uniform e 299.238 1183224 811 
+ctbgen uniform f 299.169 1099494 874 
+ctbgen walk a 161.255 2567873 356 
+ctbgen walk b 158.447 2641720 346 
+ctbgen walk c 155.163 2785459 328 
+ctbgen walk d 147.408 2548499 358 
+ctbgen walk e 208.087 2373266 386 
+ctbgen walk f 158.795 2614736 349 
+itbgen uniform a 356.806 352337 2799 
+itbgen uniform b 362.072 335164 2942 
+itbgen uniform c 344.737 370121 2664 
+itbgen uniform d 332.586 360722 2735 
+itbgen uniform e 336.036 353277 2791 
+itbgen uniform f 376.593 346109 2849 
+itbgen walk a 169.352 1302675 731 
+itbgen walk b 153.476 1488458 638 
+itbgen walk c 157.402 1410471 674 
+itbgen walk d 159.506 1501085 633 
+itbgen walk e 156.32 1522460 624 
+itbgen walk f 156.593 1440323 659 
+ctbgen uniform a 332.383 1024385 939 
+ctbgen uniform b 308.982 1074830 895 
+ctbgen uniform c 302.617 998394 963 
+ctbgen uniform d 298.515 1019943 942 
+ctbgen uniform e 373.164 1066467 900 
+ctbgen uniform f 305.646 972589 989 
+ctbgen walk a 167.78 2577673 354 
+ctbgen walk b 154.529 2464171 371 
+ctbgen walk c 226.08 2410499 380 
+ctbgen walk d 164.68 2537113 360 
+ctbgen walk e 155.658 2424523 378 
+ctbgen walk f 159.492 2556064 357 
+itbgen uniform a 361.729 276195 3574 
+itbgen uniform b 372.857 306767 3216 
+itbgen uniform c 351.433 346971 2844 
+itbgen uniform d 343.517 330590 2983 
+itbgen uniform e 423.061 305579 3228 
+itbgen uniform f 405.766 285586 3454 
+itbgen walk a 168.47 1001684 952 
+itbgen walk b 159.973 1130914 844 
+itbgen walk c 196.533 1243011 766 
+itbgen walk d 159.801 1156195 824 
+itbgen walk e 169.261 1301630 730 
+itbgen walk f 237.073 1327865 717 
+ctbgen uniform a 306.597 1078071 890 
+ctbgen uniform b 326.903 1124370 854 
+ctbgen uniform c 307.239 1132796 844 
+ctbgen uniform d 371.149 1090888 880 
+ctbgen uniform e 341.06 823630 1170 
+ctbgen uniform f 299.561 1015331 945 
+ctbgen walk a 166.26 2113409 435 
+ctbgen walk b 171.513 2513148 364 
+ctbgen walk c 157.739 2202706 416 
+ctbgen walk d 216.543 2518714 363 
+ctbgen walk e 175.877 1623196 571 
+ctbgen walk f 154.417 2288860 400 
+itbgen uniform a 340.102 304997 3234 
+itbgen uniform b 347.354 320978 3073 
+itbgen uniform c 374.336 339668 2905 
+itbgen uniform d 425.889 262290 3763 
+itbgen uniform e 339.452 293346 3364 
+itbgen uniform f 373.827 328002 3005 
+itbgen walk a 160.635 1400546 677 
+itbgen walk b 155.721 1456227 652 
+itbgen walk c 167.072 1234919 772 
+itbgen walk d 155.825 1419391 670 
+itbgen walk e 166.111 1373914 692 
+itbgen walk f 167.992 1360661 700 
+ctbgen uniform a 295.841 990682 972 
+ctbgen uniform b 343.672 1008741 953 
+ctbgen uniform c 421.544 1003872 958 
+ctbgen uniform d 320.594 1129431 849 
+ctbgen uniform e 314.349 1160619 825 
+ctbgen uniform f 298.594 1082056 888 
+ctbgen walk a 156.913 2391830 383 
+ctbgen walk b 158.099 2012674 458 
+ctbgen walk c 181.856 2495422 367 
+ctbgen walk d 168.889 2616664 349 
+ctbgen walk e 156.575 2545947 360 
+ctbgen walk f 159.597 1658261 558 
+itbgen uniform a 351.462 305589 3224 
+itbgen uniform b 447.077 319901 3085 
+itbgen uniform c 320.157 339919 2903 
+itbgen uniform d 331.012 384276 2565 
+itbgen uniform e 328.824 378903 2604 
+itbgen uniform f 318.365 350284 2815 
+itbgen walk a 172.093 1442224 657 
+itbgen walk b 150.889 1539510 617 
+itbgen walk c 169.621 1458405 652 
+itbgen walk d 170.158 1254850 757 
+itbgen walk e 171.462 1370198 693 
+itbgen walk f 177.045 1524707 623 
+ALL DONE

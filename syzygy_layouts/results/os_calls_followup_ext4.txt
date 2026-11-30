@@ -1,0 +1,65 @@
+== refused reads
+file of 126045 pages of 4 KiB
+refused read: all caches emptied                     n  18511  p50     1.76  p95     4.12  p99  2781.01  p99.9  3644.61  max  15587.84 us  (18499 refused, 12 returned data)
+refused read: same pages again                       n  18511  p50     0.98  p95     1.49  p99    12.46  p99.9    33.97  max   2738.16 us  (0 refused, 18511 returned data)
+refused read: data evicted, block maps warm          n  18501  p50     2.11  p95     4.79  p99   225.09  p99.9   352.26  max    730.45 us  (18487 refused, 14 returned data)
+refused read: same again                             n  18501  p50     1.07  p95     1.95  p99     2.55  p99.9    27.73  max     93.71 us  (0 refused, 18501 returned data)
+== request throughput, one thread
+file of 126045 pages of 4 KiB
+request 18482 absent pages, scattered, one call per page: 18482 calls in 94.3 ms = 196070 pages/s requested (5.1 us per call); all readable after 114.6 ms = 161311 pages/s (630.1 MiB/s)
+request 31808 absent pages, runs of 16, one call per page: 31808 calls in 54.7 ms = 581989 pages/s requested (1.7 us per call); all readable after 89.3 ms = 356321 pages/s (1391.9 MiB/s)
+request 31808 absent pages, runs of 16, one call per run: 5033 calls in 43.2 ms = 736844 pages/s requested (8.6 us per call); all readable after 71.5 ms = 444773 pages/s (1737.4 MiB/s)
+== memory limit 256 MB for the process (file 516 MB)
+file of 126045 pages of 4 KiB
+mapped access, uniform over the file                 n  18528  p50    43.52  p95    70.89  p99   147.75  p99.9   606.79  max   2984.25 us  (18528 major faults)
+still resident when returned to after d accesses (half of all accesses are to new pages):
+   d       1 to       1: 100.00 % of 10974
+   d       2 to       3: 100.00 % of 11171
+   d       4 to       7: 100.00 % of 11132
+   d       8 to      15: 100.00 % of 11054
+   d      16 to      31: 100.00 % of 10989
+   d      32 to      63: 100.00 % of 10896
+   d      64 to     127: 100.00 % of 11322
+   d     128 to     255:  99.96 % of 11113
+   d     256 to     511:  99.96 % of 11027
+   d     512 to    1023:  99.85 % of 11108
+   d    1024 to    2047:  99.86 % of 11301
+   d    2048 to    4095:  99.64 % of 11182
+   d    4096 to    8191:  99.27 % of 11573
+   d    8192 to   16383:  98.66 % of 11908
+   d   16384 to   32767:  97.40 % of 11947
+   d   32768 to   65535:  95.67 % of 11970
+   d   65536 to  131071:  91.91 % of 11088
+   d  131072 to  262143:  80.02 % of 7576
+read that cannot wait: hit                           n  20510  p50     1.06  p95     1.46  p99    16.06  p99.9    59.05  max    105.44 us  
+read that cannot wait: refused                       n  19490  p50     2.92  p95    17.40  p99    48.64  p99.9    72.28  max    130.34 us  
+page request: the call                               n   1493  p50     0.23  p95     0.27  p99     0.33  p99.9    11.39  max     29.83 us  
+page request: until readable                         n   1493  p50    12.67  p95    19.16  p99    35.32  p99.9   323.90  max    876.94 us  (0 not within 50 ms)
+   peak use 256 MB
+== memory limit 64 MB for the process (file 516 MB)
+file of 126045 pages of 4 KiB
+mapped access, uniform over the file                 n  18528  p50    47.34  p95    63.78  p99    95.14  p99.9   171.76  max   1773.89 us  (18528 major faults)
+still resident when returned to after d accesses (half of all accesses are to new pages):
+   d       1 to       1: 100.00 % of 10974
+   d       2 to       3: 100.00 % of 11171
+   d       4 to       7: 100.00 % of 11132
+   d       8 to      15:  99.98 % of 11054
+   d      16 to      31: 100.00 % of 10989
+   d      32 to      63:  99.99 % of 10896
+   d      64 to     127:  99.96 % of 11322
+   d     128 to     255:  99.96 % of 11113
+   d     256 to     511:  99.83 % of 11027
+   d     512 to    1023:  99.65 % of 11108
+   d    1024 to    2047:  99.39 % of 11301
+   d    2048 to    4095:  98.47 % of 11182
+   d    4096 to    8191:  97.05 % of 11573
+   d    8192 to   16383:  93.97 % of 11908
+   d   16384 to   32767:  72.24 % of 11947
+   d   32768 to   65535:  36.15 % of 11970
+   d   65536 to  131071:  40.94 % of 11088
+   d  131072 to  262143:  39.78 % of 7576
+read that cannot wait: hit                           n   5084  p50     1.25  p95     1.99  p99    50.82  p99.9    96.85  max    974.67 us  
+read that cannot wait: refused                       n  34916  p50     2.84  p95    21.00  p99    73.88  p99.9   103.47  max   3725.88 us  
+page request: the call                               n   2615  p50     0.24  p95     0.29  p99     0.35  p99.9     1.53  max     15.69 us  
+page request: until readable                         n   2615  p50    18.79  p95    29.09  p99    47.43  p99.9    77.22  max    155.84 us  (0 not within 50 ms)
+   peak use 255 MB

@@ -1,0 +1,113 @@
+BUILT
+check e c0: 0 failures
+check e d0: 0 failures
+check f c0: 0 failures
+check f d0: 0 failures
+pgpack checkers e: pgpack: 134 materials, 402 sub-tables (54 a single value), 490311444 positions looked up, 0 differ, 35.7969 s
+pgpack checkers f: pgpack: 134 materials, 402 sub-tables (54 a single value), 490311444 positions looked up, 0 differ, 34.9993 s
+== counts
+chess c0 uniform: descent, 6000000 lookups: words read per lookup: a 8.172, b 8.172, c 1.594, d 1.453, e 1.225, f 0.594; the line's symbol is a terminal 0.02 %, a uniform symbol 63.13 %; the walk ends on a uniform symbol below it 34.83 %; rules walked (a): 0: 0.0% 1: 0.3% 2: 1.5% 3: 2.9% 4: 4.5% 5: 6.8% 6: 8.5% 7: 11.2% 8: 56.3% 9: 6.4% 10: 1.5% 
+chess c0 trace: descent, 5928888 lookups: words read per lookup: a 8.335, b 8.335, c 1.669, d 1.497, e 1.296, f 0.669; the line's symbol is a terminal 0.01 %, a uniform symbol 62.70 %; the walk ends on a uniform symbol below it 34.85 %; rules walked (a): 0: 0.0% 1: 0.3% 2: 1.6% 3: 2.9% 4: 4.0% 5: 5.5% 6: 6.7% 7: 8.5% 8: 59.8% 9: 7.3% 10: 2.7% 1
+chess d0 uniform: descent, 6000000 lookups: words read per lookup: a 10.221, b 10.221, c 1.502, d 1.369, e 1.231, f 0.502; the line's symbol is a terminal 0.01 %, a uniform symbol 72.82 %; the walk ends on a uniform symbol below it 26.16 %; rules walked (a): 0: 0.0% 1: 0.1% 2: 0.7% 3: 1.4% 4: 2.5% 5: 3.4% 6: 4.0% 7: 5.1% 8: 5.3% 9: 5.6% 10: 57.7%
+ctbgen uniform: descent, 11117792 lookups: words read per lookup: a 7.731, b 7.731, c 1.601, d 1.474, e 1.189, f 0.601; the line's symbol is a terminal 1.61 %, a uniform symbol 57.12 %; the walk ends on a uniform symbol below it 29.13 %; rules walked (a): 0: 1.6% 1: 9.3% 2: 11.8% 3: 9.5% 4: 6.5% 5: 6.0% 6: 5.9% 7: 5.4% 8: 5.5% 9: 4.1% 10: 3.7% 
+ctbgen walk: descent, 5460335 lookups: words read per lookup: a 8.003, b 8.003, c 1.543, d 1.430, e 1.168, f 0.543; the line's symbol is a terminal 1.47 %, a uniform symbol 60.97 %; the walk ends on a uniform symbol below it 27.07 %; rules walked (a): 0: 1.5% 1: 8.1% 2: 10.5% 3: 8.6% 4: 6.1% 5: 5.9% 6: 6.3% 7: 6.0% 8: 6.5% 9: 4.6% 10: 4.0% 1
+itbgen uniform: descent, 28645064 lookups: words read per lookup: a 7.040, b 7.040, c 1.685, d 1.517, e 1.266, f 0.685; the line's symbol is a terminal 0.94 %, a uniform symbol 57.08 %; the walk ends on a uniform symbol below it 32.25 %; rules walked (a): 0: 0.9% 1: 5.5% 2: 9.3% 3: 10.2% 4: 9.5% 5: 13.0% 6: 9.6% 7: 9.0% 8: 9.6% 9: 7.3% 10: 4.4%
+itbgen walk: descent, 7210866 lookups: words read per lookup: a 7.088, b 7.088, c 1.661, d 1.498, e 1.253, f 0.661; the line's symbol is a terminal 0.91 %, a uniform symbol 58.23 %; the walk ends on a uniform symbol below it 31.64 %; rules walked (a): 0: 0.9% 1: 5.2% 2: 9.0% 3: 10.1% 4: 9.5% 5: 13.4% 6: 9.8% 7: 9.0% 8: 9.6% 9: 7.0% 10: 3.9% 
+== timing
+c0 uniform a mean 814.446 p50 784
+c0 trace a mean 327.324 p50 270
+d0 uniform a mean 657.52 p50 521
+c0 uniform c mean 722.109 p50 677
+c0 trace c mean 268.162 p50 212
+d0 uniform c mean 456.623 p50 441
+c0 uniform e mean 648.549 p50 683
+c0 trace e mean 261.39 p50 218
+d0 uniform e mean 473.517 p50 479
+c0 uniform f mean 651.708 p50 663
+c0 trace f mean 264.074 p50 221
+d0 uniform f mean 416.257 p50 450
+c0 uniform a mean 788.885 p50 768
+c0 trace a mean 329.576 p50 259
+d0 uniform a mean 603.031 p50 539
+c0 uniform c mean 660.629 p50 742
+c0 trace c mean 283.09 p50 219
+d0 uniform c mean 432.611 p50 481
+c0 uniform e mean 626.815 p50 672
+c0 trace e mean 257.113 p50 214
+d0 uniform e mean 413.104 p50 500
+c0 uniform f mean 676.766 p50 705
+c0 trace f mean 271.3 p50 194
+d0 uniform f mean 418.72 p50 435
+c0 uniform a mean 788.684 p50 762
+c0 trace a mean 316.992 p50 285
+d0 uniform a mean 530.064 p50 533
+c0 uniform c mean 634.003 p50 664
+c0 trace c mean 255.55 p50 197
+d0 uniform c mean 422.588 p50 447
+c0 uniform e mean 671.036 p50 727
+c0 trace e mean 251.279 p50 219
+d0 uniform e mean 414.272 p50 473
+c0 uniform f mean 647.304 p50 731
+c0 trace f mean 264.776 p50 209
+d0 uniform f mean 388.122 p50 441
+ctbgen uniform zstd 202.723 198.411 1283948 744 197601 5019 
+ctbgen uniform pack:a 407.54 412.2 1000133 964 104708 9506 
+ctbgen uniform pack:c 301.542 310.118 1079782 891 118657 8386 
+ctbgen uniform pack:e 298.954 412.601 1062368 903 120310 8268 
+ctbgen uniform pack:f 305.953 329.38 1054688 910 122312 8133 
+ctbgen walk zstd 149.393 100.681 1949351 470 675765 1442 
+ctbgen walk pack:a 229.64 221.171 2130754 433 407713 2417 
+ctbgen walk pack:c 204.32 160.451 2570102 356 386580 2548 
+ctbgen walk pack:e 186.391 158.499 2026287 453 441019 2231 
+ctbgen walk pack:f 183.684 154.27 2486343 367 421852 2331 
+itbgen uniform zstd 214.521 247.417 299244 3295 70916 14056 
+itbgen uniform pack:a 491.311 396.45 322259 3063 45418 21969 
+itbgen uniform pack:c 423.618 366.352 287715 3429 53968 18485 
+itbgen uniform pack:e 408.985 350.08 360516 2737 51714 19291 
+itbgen uniform pack:f 352.624 388.791 369693 2667 46956 21246 
+itbgen walk zstd 188.071 95.6333 1608334 587 329790 2990 
+itbgen walk pack:a 224.151 235.342 1322126 721 247483 4001 
+itbgen walk pack:c 155.118 166.012 1244377 758 285352 3465 
+itbgen walk pack:e 206.05 161.367 1289292 737 288944 3422 
+itbgen walk pack:f 195.435 311.328 1327417 717 292141 3385 
+ctbgen uniform zstd 192.175 208.14 977805 979 192473 5152 
+ctbgen uniform pack:a 398.23 413.214 1022855 941 102373 9723 
+ctbgen uniform pack:c 298.278 298.805 1030855 933 121627 8179 
+ctbgen uniform pack:e 312.39 336.267 1087903 882 108216 9193 
+ctbgen uniform pack:f 325.691 364.685 974359 985 115831 8588 
+ctbgen walk zstd 155.546 108.12 2618144 346 468369 2087 
+ctbgen walk pack:a 226.957 296.937 2122063 436 383800 2568 
+ctbgen walk pack:c 151.049 164.565 1965167 468 396052 2439 
+ctbgen walk pack:e 161.739 155.069 2164097 424 306234 3219 
+ctbgen walk pack:f 187.488 153.218 2591185 351 429515 2290 
+itbgen uniform zstd 234.001 200.304 367850 2676 69610 14321 
+itbgen uniform pack:a 481.734 435.003 309176 3195 47744 20899 
+itbgen uniform pack:c 395.131 388.074 311745 3166 49134 20305 
+itbgen uniform pack:e 337.813 333.146 337851 2920 51675 19308 
+itbgen uniform pack:f 314.706 334.531 344336 2865 55190 18076 
+itbgen walk zstd 205.357 87.5912 1630139 578 422678 2330 
+itbgen walk pack:a 225.326 220.716 1322493 721 273080 3624 
+itbgen walk pack:c 150.969 161.545 1476186 644 301294 3282 
+itbgen walk pack:e 153.7 168.454 998378 955 266920 3705 
+itbgen walk pack:f 144.635 147.968 1477245 643 306214 3228 
+ctbgen uniform zstd 207.822 192.492 1210039 788 205732 4819 
+ctbgen uniform pack:a 375.023 390.42 1042127 923 101311 9825 
+ctbgen uniform pack:c 295.546 330.967 994788 966 110838 8975 
+ctbgen uniform pack:e 370.809 299.608 824191 1169 119034 8357 
+ctbgen uniform pack:f 288.219 324.063 1100105 872 119545 8321 
+ctbgen walk zstd 155.716 134.327 2440347 373 733233 1328 
+ctbgen walk pack:a 223.013 222.545 2181024 422 407447 2417 
+ctbgen walk pack:c 164.316 191.616 2674866 341 414525 2370 
+ctbgen walk pack:e 150.664 173.013 2672106 342 417425 2356 
+ctbgen walk pack:f 146.118 157.42 2134959 427 444981 2209 
+itbgen uniform zstd 219.811 209.279 386836 2545 69976 14247 
+itbgen uniform pack:a 508.072 439.638 326865 3019 46743 21345 
+itbgen uniform pack:c 399.69 393.059 294103 3356 50944 19583 
+itbgen uniform pack:e 319.418 355.868 317223 3110 48402 20609 
+itbgen uniform pack:f 411.903 399.821 342348 2881 51922 19214 
+itbgen walk zstd 187.413 90.1241 1664365 568 391849 2515 
+itbgen walk pack:a 219.529 249.05 1051267 907 281384 3518 
+itbgen walk pack:c 154.903 159.429 1261259 754 282266 3504 
+itbgen walk pack:e 155.156 203.754 1359622 700 319031 3099 
+itbgen walk pack:f 142.177 159.966 1524531 622 312620 3162 
+ALL DONE

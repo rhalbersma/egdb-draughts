@@ -1,0 +1,218 @@
+BUILT
+ctbgen uniform zstd g2 single 571.03
+ctbgen uniform zstd g2 batched 623.097
+ctbgen uniform zstd g2 table reads per whole probe: 1.21004 one at a time, 1.27492 with groups of 2; 0 values differ
+ctbgen uniform zstd g4 single 733.304
+ctbgen uniform zstd g4 batched 805.958
+ctbgen uniform zstd g4 table reads per whole probe: 1.21004 one at a time, 1.28324 with groups of 4; 0 values differ
+ctbgen uniform zstd g8 single 701.085
+ctbgen uniform zstd g8 batched 823.12
+ctbgen uniform zstd g8 table reads per whole probe: 1.21004 one at a time, 1.28326 with groups of 8; 0 values differ
+ctbgen uniform pack g2 single 812.302
+ctbgen uniform pack g2 batched 926.545
+ctbgen uniform pack g2 table reads per whole probe: 1.21004 one at a time, 1.27492 with groups of 2; 0 values differ
+ctbgen uniform pack g4 single 811.778
+ctbgen uniform pack g4 batched 965.442
+ctbgen uniform pack g4 table reads per whole probe: 1.21004 one at a time, 1.28324 with groups of 4; 0 values differ
+ctbgen uniform pack g8 single 731.62
+ctbgen uniform pack g8 batched 871.768
+ctbgen uniform pack g8 table reads per whole probe: 1.21004 one at a time, 1.28326 with groups of 8; 0 values differ
+ctbgen walk zstd g2 single 221.594
+ctbgen walk zstd g2 batched 206.808
+ctbgen walk zstd g2 table reads per whole probe: 0.93562 one at a time, 0.950044 with groups of 2; 0 values differ
+ctbgen walk zstd g4 single 192.257
+ctbgen walk zstd g4 batched 217.51
+ctbgen walk zstd g4 table reads per whole probe: 0.93562 one at a time, 0.950992 with groups of 4; 0 values differ
+ctbgen walk zstd g8 single 248.019
+ctbgen walk zstd g8 batched 284.345
+ctbgen walk zstd g8 table reads per whole probe: 0.93562 one at a time, 0.950992 with groups of 8; 0 values differ
+ctbgen walk pack g2 single 226.886
+ctbgen walk pack g2 batched 265.079
+ctbgen walk pack g2 table reads per whole probe: 0.93562 one at a time, 0.950044 with groups of 2; 0 values differ
+ctbgen walk pack g4 single 288.026
+ctbgen walk pack g4 batched 262.343
+ctbgen walk pack g4 table reads per whole probe: 0.93562 one at a time, 0.950992 with groups of 4; 0 values differ
+ctbgen walk pack g8 single 341.537
+ctbgen walk pack g8 batched 326.614
+ctbgen walk pack g8 table reads per whole probe: 0.93562 one at a time, 0.950992 with groups of 8; 0 values differ
+itbgen uniform zstd g2 single 2168.99
+itbgen uniform zstd g2 batched 2597.68
+itbgen uniform zstd g2 table reads per whole probe: 2.66756 one at a time, 2.85581 with groups of 2; 0 values differ
+itbgen uniform zstd g4 single 2135.5
+itbgen uniform zstd g4 batched 2250.39
+itbgen uniform zstd g4 table reads per whole probe: 2.66756 one at a time, 2.95512 with groups of 4; 0 values differ
+itbgen uniform zstd g8 single 1924.64
+itbgen uniform zstd g8 batched 2320.34
+itbgen uniform zstd g8 table reads per whole probe: 2.66756 one at a time, 2.95851 with groups of 8; 0 values differ
+itbgen uniform pack g2 single 2451.07
+itbgen uniform pack g2 batched 2441.15
+itbgen uniform pack g2 table reads per whole probe: 2.66756 one at a time, 2.85581 with groups of 2; 0 values differ
+itbgen uniform pack g4 single 2359.88
+itbgen uniform pack g4 batched 2743.23
+itbgen uniform pack g4 table reads per whole probe: 2.66756 one at a time, 2.95512 with groups of 4; 0 values differ
+itbgen uniform pack g8 single 2290.96
+itbgen uniform pack g8 batched 2550.53
+itbgen uniform pack g8 table reads per whole probe: 2.66756 one at a time, 2.95851 with groups of 8; 0 values differ
+itbgen walk zstd g2 single 429.764
+itbgen walk zstd g2 batched 551.864
+itbgen walk zstd g2 table reads per whole probe: 1.07631 one at a time, 1.11902 with groups of 2; 0 values differ
+itbgen walk zstd g4 single 531.69
+itbgen walk zstd g4 batched 558.123
+itbgen walk zstd g4 table reads per whole probe: 1.07631 one at a time, 1.13554 with groups of 4; 0 values differ
+itbgen walk zstd g8 single 458.943
+itbgen walk zstd g8 batched 463.167
+itbgen walk zstd g8 table reads per whole probe: 1.07631 one at a time, 1.13596 with groups of 8; 0 values differ
+itbgen walk pack g2 single 561.194
+itbgen walk pack g2 batched 695.647
+itbgen walk pack g2 table reads per whole probe: 1.07631 one at a time, 1.11902 with groups of 2; 0 values differ
+itbgen walk pack g4 single 657.643
+itbgen walk pack g4 batched 885.814
+itbgen walk pack g4 table reads per whole probe: 1.07631 one at a time, 1.13554 with groups of 4; 0 values differ
+itbgen walk pack g8 single 478.159
+itbgen walk pack g8 batched 675.685
+itbgen walk pack g8 table reads per whole probe: 1.07631 one at a time, 1.13596 with groups of 8; 0 values differ
+ctbgen uniform zstd g2 single 579.543
+ctbgen uniform zstd g2 batched 633.678
+ctbgen uniform zstd g2 table reads per whole probe: 1.21004 one at a time, 1.27492 with groups of 2; 0 values differ
+ctbgen uniform zstd g4 single 628.687
+ctbgen uniform zstd g4 batched 680.916
+ctbgen uniform zstd g4 table reads per whole probe: 1.21004 one at a time, 1.28324 with groups of 4; 0 values differ
+ctbgen uniform zstd g8 single 650.152
+ctbgen uniform zstd g8 batched 753.169
+ctbgen uniform zstd g8 table reads per whole probe: 1.21004 one at a time, 1.28326 with groups of 8; 0 values differ
+ctbgen uniform pack g2 single 607.386
+ctbgen uniform pack g2 batched 682.574
+ctbgen uniform pack g2 table reads per whole probe: 1.21004 one at a time, 1.27492 with groups of 2; 0 values differ
+ctbgen uniform pack g4 single 635.958
+ctbgen uniform pack g4 batched 755.418
+ctbgen uniform pack g4 table reads per whole probe: 1.21004 one at a time, 1.28324 with groups of 4; 0 values differ
+ctbgen uniform pack g8 single 728.408
+ctbgen uniform pack g8 batched 822.97
+ctbgen uniform pack g8 table reads per whole probe: 1.21004 one at a time, 1.28326 with groups of 8; 0 values differ
+ctbgen walk zstd g2 single 238.258
+ctbgen walk zstd g2 batched 272.27
+ctbgen walk zstd g2 table reads per whole probe: 0.93562 one at a time, 0.950044 with groups of 2; 0 values differ
+ctbgen walk zstd g4 single 286.803
+ctbgen walk zstd g4 batched 285.482
+ctbgen walk zstd g4 table reads per whole probe: 0.93562 one at a time, 0.950992 with groups of 4; 0 values differ
+ctbgen walk zstd g8 single 228.626
+ctbgen walk zstd g8 batched 258.124
+ctbgen walk zstd g8 table reads per whole probe: 0.93562 one at a time, 0.950992 with groups of 8; 0 values differ
+ctbgen walk pack g2 single 284.37
+ctbgen walk pack g2 batched 349.534
+ctbgen walk pack g2 table reads per whole probe: 0.93562 one at a time, 0.950044 with groups of 2; 0 values differ
+ctbgen walk pack g4 single 274.876
+ctbgen walk pack g4 batched 306.287
+ctbgen walk pack g4 table reads per whole probe: 0.93562 one at a time, 0.950992 with groups of 4; 0 values differ
+ctbgen walk pack g8 single 272.314
+ctbgen walk pack g8 batched 304.145
+ctbgen walk pack g8 table reads per whole probe: 0.93562 one at a time, 0.950992 with groups of 8; 0 values differ
+itbgen uniform zstd g2 single 2141.83
+itbgen uniform zstd g2 batched 2108.06
+itbgen uniform zstd g2 table reads per whole probe: 2.66756 one at a time, 2.85581 with groups of 2; 0 values differ
+itbgen uniform zstd g4 single 2319.75
+itbgen uniform zstd g4 batched 2457.97
+itbgen uniform zstd g4 table reads per whole probe: 2.66756 one at a time, 2.95512 with groups of 4; 0 values differ
+itbgen uniform zstd g8 single 2261.57
+itbgen uniform zstd g8 batched 2714.41
+itbgen uniform zstd g8 table reads per whole probe: 2.66756 one at a time, 2.95851 with groups of 8; 0 values differ
+itbgen uniform pack g2 single 2437.89
+itbgen uniform pack g2 batched 2627.79
+itbgen uniform pack g2 table reads per whole probe: 2.66756 one at a time, 2.85581 with groups of 2; 0 values differ
+itbgen uniform pack g4 single 2414.51
+itbgen uniform pack g4 batched 2591.69
+itbgen uniform pack g4 table reads per whole probe: 2.66756 one at a time, 2.95512 with groups of 4; 0 values differ
+itbgen uniform pack g8 single 2708.27
+itbgen uniform pack g8 batched 3653.4
+itbgen uniform pack g8 table reads per whole probe: 2.66756 one at a time, 2.95851 with groups of 8; 0 values differ
+itbgen walk zstd g2 single 377.62
+itbgen walk zstd g2 batched 569.177
+itbgen walk zstd g2 table reads per whole probe: 1.07631 one at a time, 1.11902 with groups of 2; 0 values differ
+itbgen walk zstd g4 single 490.227
+itbgen walk zstd g4 batched 513.182
+itbgen walk zstd g4 table reads per whole probe: 1.07631 one at a time, 1.13554 with groups of 4; 0 values differ
+itbgen walk zstd g8 single 537.808
+itbgen walk zstd g8 batched 517.515
+itbgen walk zstd g8 table reads per whole probe: 1.07631 one at a time, 1.13596 with groups of 8; 0 values differ
+itbgen walk pack g2 single 575.299
+itbgen walk pack g2 batched 636.499
+itbgen walk pack g2 table reads per whole probe: 1.07631 one at a time, 1.11902 with groups of 2; 0 values differ
+itbgen walk pack g4 single 634.11
+itbgen walk pack g4 batched 789.624
+itbgen walk pack g4 table reads per whole probe: 1.07631 one at a time, 1.13554 with groups of 4; 0 values differ
+itbgen walk pack g8 single 489.153
+itbgen walk pack g8 batched 538.395
+itbgen walk pack g8 table reads per whole probe: 1.07631 one at a time, 1.13596 with groups of 8; 0 values differ
+ctbgen uniform zstd g2 single 554.802
+ctbgen uniform zstd g2 batched 691.844
+ctbgen uniform zstd g2 table reads per whole probe: 1.21004 one at a time, 1.27492 with groups of 2; 0 values differ
+ctbgen uniform zstd g4 single 662.021
+ctbgen uniform zstd g4 batched 777.23
+ctbgen uniform zstd g4 table reads per whole probe: 1.21004 one at a time, 1.28324 with groups of 4; 0 values differ
+ctbgen uniform zstd g8 single 652.212
+ctbgen uniform zstd g8 batched 614.566
+ctbgen uniform zstd g8 table reads per whole probe: 1.21004 one at a time, 1.28326 with groups of 8; 0 values differ
+ctbgen uniform pack g2 single 756.413
+ctbgen uniform pack g2 batched 897.118
+ctbgen uniform pack g2 table reads per whole probe: 1.21004 one at a time, 1.27492 with groups of 2; 0 values differ
+ctbgen uniform pack g4 single 904.203
+ctbgen uniform pack g4 batched 873.979
+ctbgen uniform pack g4 table reads per whole probe: 1.21004 one at a time, 1.28324 with groups of 4; 0 values differ
+ctbgen uniform pack g8 single 740.286
+ctbgen uniform pack g8 batched 781.893
+ctbgen uniform pack g8 table reads per whole probe: 1.21004 one at a time, 1.28326 with groups of 8; 0 values differ
+ctbgen walk zstd g2 single 305.525
+ctbgen walk zstd g2 batched 330.182
+ctbgen walk zstd g2 table reads per whole probe: 0.93562 one at a time, 0.950044 with groups of 2; 0 values differ
+ctbgen walk zstd g4 single 224.917
+ctbgen walk zstd g4 batched 237.906
+ctbgen walk zstd g4 table reads per whole probe: 0.93562 one at a time, 0.950992 with groups of 4; 0 values differ
+ctbgen walk zstd g8 single 207.381
+ctbgen walk zstd g8 batched 261.189
+ctbgen walk zstd g8 table reads per whole probe: 0.93562 one at a time, 0.950992 with groups of 8; 0 values differ
+ctbgen walk pack g2 single 277.688
+ctbgen walk pack g2 batched 360.145
+ctbgen walk pack g2 table reads per whole probe: 0.93562 one at a time, 0.950044 with groups of 2; 0 values differ
+ctbgen walk pack g4 single 286.004
+ctbgen walk pack g4 batched 295.368
+ctbgen walk pack g4 table reads per whole probe: 0.93562 one at a time, 0.950992 with groups of 4; 0 values differ
+ctbgen walk pack g8 single 249.563
+ctbgen walk pack g8 batched 309.535
+ctbgen walk pack g8 table reads per whole probe: 0.93562 one at a time, 0.950992 with groups of 8; 0 values differ
+itbgen uniform zstd g2 single 2223.2
+itbgen uniform zstd g2 batched 2306.18
+itbgen uniform zstd g2 table reads per whole probe: 2.66756 one at a time, 2.85581 with groups of 2; 0 values differ
+itbgen uniform zstd g4 single 2185.38
+itbgen uniform zstd g4 batched 2257.91
+itbgen uniform zstd g4 table reads per whole probe: 2.66756 one at a time, 2.95512 with groups of 4; 0 values differ
+itbgen uniform zstd g8 single 2158.05
+itbgen uniform zstd g8 batched 2398.42
+itbgen uniform zstd g8 table reads per whole probe: 2.66756 one at a time, 2.95851 with groups of 8; 0 values differ
+itbgen uniform pack g2 single 2406.84
+itbgen uniform pack g2 batched 2552.57
+itbgen uniform pack g2 table reads per whole probe: 2.66756 one at a time, 2.85581 with groups of 2; 0 values differ
+itbgen uniform pack g4 single 2290.23
+itbgen uniform pack g4 batched 2543.16
+itbgen uniform pack g4 table reads per whole probe: 2.66756 one at a time, 2.95512 with groups of 4; 0 values differ
+itbgen uniform pack g8 single 2071.04
+itbgen uniform pack g8 batched 2522.95
+itbgen uniform pack g8 table reads per whole probe: 2.66756 one at a time, 2.95851 with groups of 8; 0 values differ
+itbgen walk zstd g2 single 475.742
+itbgen walk zstd g2 batched 594.201
+itbgen walk zstd g2 table reads per whole probe: 1.07631 one at a time, 1.11902 with groups of 2; 0 values differ
+itbgen walk zstd g4 single 432.62
+itbgen walk zstd g4 batched 458.953
+itbgen walk zstd g4 table reads per whole probe: 1.07631 one at a time, 1.13554 with groups of 4; 0 values differ
+itbgen walk zstd g8 single 589.45
+itbgen walk zstd g8 batched 498.352
+itbgen walk zstd g8 table reads per whole probe: 1.07631 one at a time, 1.13596 with groups of 8; 0 values differ
+itbgen walk pack g2 single 643.071
+itbgen walk pack g2 batched 728.371
+itbgen walk pack g2 table reads per whole probe: 1.07631 one at a time, 1.11902 with groups of 2; 0 values differ
+itbgen walk pack g4 single 533.388
+itbgen walk pack g4 batched 605.131
+itbgen walk pack g4 table reads per whole probe: 1.07631 one at a time, 1.13554 with groups of 4; 0 values differ
+itbgen walk pack g8 single 495.053
+itbgen walk pack g8 batched 464.726
+itbgen walk pack g8 table reads per whole probe: 1.07631 one at a time, 1.13596 with groups of 8; 0 values differ
+ALL DONE

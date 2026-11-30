@@ -1,0 +1,20 @@
+# Probe file layouts through 7 pieces (134 materials, 322,389,233 positions as built), RePair, 4 cores at 2.1 GHz, the
+# machine otherwise idle. neither: dtm of both sides, every position stored. A (side): dtm of both sides, the positions
+# where the side to move has a capture left out, draws stored. B (side+wdl): outcome tables of both sides (those
+# captures left out) and dtm of both sides (those captures and the draws left out). Size against one byte per
+# position; gen: the 52 materials of 7 pieces reading their inputs only from these tables; verify: every position from
+# its moves, the other materials read only from these tables. Every value correct, the rebuilt files identical.
+## checkers
+neither, RePair: gen of the 52 materials of 7 pieces, inputs from these files: 54.1538 s, 0 files differ from the build files
+neither, RePair: 150987072 bytes (46.8338 % of RAM), 0 positions left out (0 %), verify 322389233 positions in 37.057 s, 0 searches, 0 given up, 0 differ
+side, RePair: gen of the 52 materials of 7 pieces, inputs from these files: 59.5011 s, 0 files differ from the build files
+side, RePair: 87456192 bytes (27.1275 % of RAM), 154053508 positions left out (47.7849 %), verify 322389233 positions in 40.4471 s, 123985580 searches, 0 given up, 0 differ
+side+wdl, RePair: gen of the 52 materials of 7 pieces, inputs from these files: 62.7017 s, 0 files differ from the build files
+side+wdl, RePair: 94037376 bytes (29.1689 % of RAM), 167686866 positions left out (52.0138 %), verify 322389233 positions in 46.149 s, 123985580 searches, 0 given up, 0 differ
+## international
+neither, RePair: gen of the 52 materials of 7 pieces, inputs from these files: 65.4749 s, 0 files differ from the build files
+neither, RePair: 110828992 bytes (34.3774 % of RAM), 0 positions left out (0 %), verify 322389233 positions in 54.9598 s, 0 searches, 0 given up, 0 differ
+side, RePair: gen of the 52 materials of 7 pieces, inputs from these files: 95.5767 s, 0 files differ from the build files
+side, RePair: 46851072 bytes (14.5325 % of RAM), 209444892 positions left out (64.9665 %), verify 322389233 positions in 86.3961 s, 353396021 searches, 0 given up, 0 differ
+side+wdl, RePair: gen of the 52 materials of 7 pieces, inputs from these files: 96.7635 s, 0 files differ from the build files
+side+wdl, RePair: 53575232 bytes (16.6182 % of RAM), 239466248 positions left out (74.2786 %), verify 322389233 positions in 84.4328 s, 353396021 searches, 0 given up, 0 differ

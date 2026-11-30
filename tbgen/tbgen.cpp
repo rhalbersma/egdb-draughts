@@ -68,7 +68,7 @@
 //                                                            the groups (default material; below it man moves are
 //                                                            exits)
 //        tbgen board                                        the board and rules of this binary (e.g. "8x8 checkers")
-//        tbgen verify <dir> wp bp wm bm <metric> [seq|par]  one material as egdb_6x6's matverify: every slot of both
+//        tbgen selfcheck <dir> wp bp wm bm <metric> [seq|par]  (development) as egdb_6x6's matverify: every slot of both
 //                                                            sides from its files against its successors, and its wdl
 //                                                            files against the values
 //        tbgen plan n <metric> [granularity]                per stored material with at most n pieces: slots,
@@ -81,15 +81,15 @@
 //                                                            material of at most n pieces, both colours
 //        tbgen probe <dir> <metric> [FEN...]                the value of each position (default: the start position)
 //                                                            and of each of its moves, from the probe files if the store
-//                                                            has them, else from the build files
-//        tbgen convert <dir> wp bp wm bm <metric> [seq|par] [verify=N]
-//                                                            one material's build files into the probe format (one side,
-//                                                            capture positions and draws as don't-cares), checked through
-//                                                            the prober on every N-th slot (default 16)
-//        tbgen order <dir> n                                dtz <= dtc <= dtm for every win and loss, all with the class
-//                                                            in the shared wdl files
-// metric: dtm, dtc, dtz. <dir>: the base directory; depth files in <dir>/<metric>/6x6/..., wdl files in <dir>/wdl/6x6/...,
-// written by whichever metric is built first (a later build of another metric compares its wdl with them)
+//                                                            has them, else from the tmp files
+//        tbgen zprobe <dir> wp bp wm bm <metric> [seq|par] [verify=N]   (development: the earlier zstd probe format,
+//                                                            which the research commands read) one material's tmp
+//                                                            files into it, checked through the prober on every N-th
+//                                                            slot (default 16)
+//        tbgen order <dir> n                                dtz <= dtc <= dtm for every win and loss, with the class in
+//                                                            the dtz run's wdl tmp files (all kept: keep=1)
+// metric: dtm, dtc, dtz. <dir>: the base directory; per metric the probe files in <dir>/<metric>/ and the tmp files in
+// <dir>/<metric>/tmp/ (see tmp_path)
 
 #define main egdb_6x6_main
 #include "../src/egdb_6x6.cpp"
@@ -161,17 +161,38 @@ bool stored(Material m) { return !HAS_MIRROR || !(std::tuple(m.bm, m.wm, m.bk, m
 // move + 2 * wdl. The wdl files carry no metric: they are the same for all three
 enum : int { BYTES = 0, WDL = 2 };
 
-std::string mat_path(std::string const& dir, Material m, int kind)
+// The tree of a store, per metric (<dir>/<metric>/):
+//   <np>/<wp-bp>/<wm-bm>.egdb                 the probe files: one per material, read by the search (the result)
+//   tmp/<np>/<wp-bp>/<wm-bm>-<kind>-<side>.z  the tmp files (zstd level 3), written by tbgen and read by the builds of
+//                                             the materials that lead into it, and by tbver (the other materials, and
+//                                             the material itself, against which its rebuilt table is compared);
+//                                             temporary, nothing else is in tmp/
+//   log/gen/..., log/ver/...                  the logs of the gen and ver jobs (the Snakefile's), and the stats
+// <kind> is the metric (one byte per position) or wdl (two bits per position: dtc and dtz builds read them); <side> wtm or
+// btm.
+bool g_wdl_only = false;                                        // the wdl target: no depth files (0.5 byte per slot in all)
+
+// the folder of a run's metric: dtm, dtc, dtz, or wdl for the wdl target (built on dtz's groups)
+std::string store_metric() { return g_wdl_only ? "wdl" : metric_name(); }
+// whether a build writes wdl tmp files: the dtc, dtz and wdl runs read them (their exits need only the outcome); a dtm
+// build reads only dtm files and the probe file holds the outcome, so it writes none
+bool writes_wdl_files() { return g_wdl_only || g_metric != Metric::dtm; }
+
+std::string rel_path(Material m) { return std::format("{:02}/{:02}-{:02}/{:02}-{:02}", m.pieces(), m.wp(), m.bp(), m.wm, m.bm); }
+
+std::string tmp_path(std::string const& dir, Material m, int kind)
 {
-        std::string const sub = kind >= WDL ? std::string("wdl") : std::string(metric_name());   // <dir>/wdl, shared by the metrics
-        return m.path(dir + "/" + sub) + "-" + sub + (kind % 2 == 0 ? "-wtm" : "-btm");
+        std::string const kn = kind >= WDL ? std::string("wdl") : std::string(metric_name());
+        return dir + "/" + store_metric() + "/tmp/" + rel_path(m) + "-" + kn + (kind % 2 == 0 ? "-wtm" : "-btm");
 }
+
+std::string probe_path(std::string const& dir, Material m) { return dir + "/" + store_metric() + "/" + rel_path(m) + ".egdb"; }
 
 std::uint64_t file_size(Material m, int kind) { return kind < WDL ? mat_index(m).size : (mat_index(m).size + 3) / 4; }
 
 // A material that is its own colour mirror (the same men and the same kings on both sides) holds every position twice:
 // with Black to move it is the mirror image with White to move. Such a material is one-sided: one table while it is
-// built and the White-to-move build files only. Whoever meets it with Black to move mirrors the position first
+// built and the White-to-move tmp files only. Whoever meets it with Black to move mirrors the position first
 // (build_pos). EGDB_TWO_SIDED keeps both sides, as before; so does dual indexing (the two sides differ in order).
 bool const g_two_sided = std::getenv("EGDB_TWO_SIDED") != nullptr;
 bool one_sided(Material m) { return HAS_MIRROR && !g_two_sided && g_dual_index == 0 && m.wm == m.bm && m.wk == m.bk; }
@@ -181,7 +202,7 @@ std::string g_dir;
 Material g_current{ -1, -1, -1, -1 };
 DepthSink<std::uint16_t>* g_sink = nullptr;             // the material being built: its values (src/materials_6x6.hpp)
 
-// Compressed build-format files (the default; the build option `raw` keeps plain files): a material's four files are
+// Compressed tmp-file files (the default; the build option `raw` keeps plain files): a material's four files are
 // written as <name>.z, the same bytes in zstd blocks of 4 KiB, and every lookup into a finished material goes through a
 // cache of decompressed blocks (shared by the threads; see ZFile). Only
 // pass 0 looks into other materials. Format: "EGDBZ1\0\0", the raw size, the block size, the number of blocks n, n + 1
@@ -237,7 +258,7 @@ ZFile open_zfile(std::string const& path, std::uint64_t size)
 
 using Extras = std::vector<std::pair<std::uint64_t, std::uint8_t>>;     // (slot, extra byte), sorted by slot
 
-// zstd's levels: the build files 3 (written on the critical path, read by later builds, deleted after the conversion;
+// zstd's levels: the tmp files 3 (written on the critical path, read by later builds, deleted after the conversion;
 // EGDB_ZLEVEL), the probe files 19 (written once, read for good; EGDB_PROBE_ZLEVEL). Decompression barely depends on it
 int const g_build_level = std::getenv("EGDB_ZLEVEL") ? std::atoi(std::getenv("EGDB_ZLEVEL")) : 3;
 int const g_probe_level = std::getenv("EGDB_PROBE_ZLEVEL") ? std::atoi(std::getenv("EGDB_PROBE_ZLEVEL")) : 19;
@@ -356,7 +377,7 @@ Input const& open_input(Material m, int kind)
 {
         auto it = g_inputs.find({ m, kind });
         if (it != g_inputs.end()) return it->second;
-        std::string const path = mat_path(g_input_dir.empty() ? g_dir : g_input_dir, m, kind);
+        std::string const path = tmp_path(g_input_dir.empty() ? g_dir : g_input_dir, m, kind);
         if (g_frozen) { std::cerr << "not opened before the passes: " << path << std::endl; std::abort(); }
         Input in;
         if (std::filesystem::exists(zpath(path))) in.z = open_zfile(path, file_size(m, kind));
@@ -461,7 +482,7 @@ void open_successors(Material c)
 // a position in a stored material: itself or its mirror image (the value for the side to move is the same)
 Pos stored_pos(Pos const& p) { return stored(material_of(p)) ? p : mirror(p); }
 
-// the same for the build files: also the mirror image when a one-sided material is met with Black to move
+// the same for the tmp files: also the mirror image when a one-sided material is met with Black to move
 Pos build_pos(Pos const& p)
 {
         Material const m = material_of(p);
@@ -476,13 +497,13 @@ std::uint64_t mirror_index(MatIndex const& mi, std::uint64_t i)
         return mi.index(mirror(p));
 }
 
-// a whole build file of a material as load_depths and load_input give it, for either side to move: the Black-to-move
+// a whole tmp file of a material as load_depths and load_input give it, for either side to move: the Black-to-move
 // values of a one-sided material come from its White-to-move file
 std::vector<std::uint16_t> load_side_depths(std::string const& dir, Material c, int side)
 {
         MatIndex const& mi = mat_index(c);
-        if (side == 0 || !one_sided(c)) return load_depths(mat_path(dir, c, side), mi.size);
-        std::vector<std::uint16_t> const w = load_depths(mat_path(dir, c, 0), mi.size);
+        if (side == 0 || !one_sided(c)) return load_depths(tmp_path(dir, c, side), mi.size);
+        std::vector<std::uint16_t> const w = load_depths(tmp_path(dir, c, 0), mi.size);
         std::vector<std::uint16_t> out(mi.size);
         for (std::uint64_t i = 0; i < mi.size; ++i) out[i] = w[mirror_index(mi, i)];
         return out;
@@ -490,8 +511,8 @@ std::vector<std::uint16_t> load_side_depths(std::string const& dir, Material c, 
 std::vector<std::uint8_t> load_side_wdl(std::string const& dir, Material c, int side)
 {
         MatIndex const& mi = mat_index(c);
-        if (side == 0 || !one_sided(c)) return load_input(mat_path(dir, c, 2 + side), (mi.size + 3) / 4);
-        std::vector<std::uint8_t> const w = load_input(mat_path(dir, c, 2), (mi.size + 3) / 4);
+        if (side == 0 || !one_sided(c)) return load_input(tmp_path(dir, c, 2 + side), (mi.size + 3) / 4);
+        std::vector<std::uint8_t> const w = load_input(tmp_path(dir, c, 2), (mi.size + 3) / 4);
         std::vector<std::uint8_t> out((mi.size + 3) / 4, 0);
         for (std::uint64_t i = 0; i < mi.size; ++i) {
                 std::uint64_t const j = mirror_index(mi, i);
@@ -530,7 +551,6 @@ std::uint8_t wdl_bits(std::uint8_t const* w, std::uint64_t i) { return std::uint
 // bits, at its slot of the material; a lookup into an earlier group decodes it again. 2.5 bytes per slot for both sides
 // to move, and no conversion pass at the end. Concurrent writers: the depth bytes are distinct per position; four slots
 // share a wdl byte, so the wdl bits are set with an atomic or; the rare extra bytes go into a map under a mutex.
-bool g_wdl_only = false;                                        // the wdl target: no depth files (0.5 byte per slot in all)
 
 class ByteSink final : public DepthSink<std::uint16_t>
 {
@@ -565,7 +585,7 @@ public:
         ByteSink(std::string const& dir, Material c, MatIndex const& mi) : mi_(mi), one_(one_sided(c))
         {
                 for (int kind = 0; kind < 4; ++kind) {
-                        path_[kind] = mat_path(dir, c, kind);
+                        path_[kind] = tmp_path(dir, c, kind);
                         size_[kind] = file_size(c, kind);
                         if ((g_wdl_only && kind < WDL) || (one_ && kind % 2 == 1)) continue;
                         void* const p = ::mmap(nullptr, size_[kind], PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -609,7 +629,8 @@ public:
         {
                 for (int kind = 0; kind < 4; ++kind) {
                         if (!map_[kind]) continue;
-                        if (kind >= WDL && wdl_exists(path_[kind])) {          // built by another metric: compare, keep
+                        if (kind >= WDL && !writes_wdl_files()) { ::munmap(map_[kind], size_[kind]); map_[kind] = nullptr; continue; }
+                        if (kind >= WDL && wdl_exists(path_[kind])) {          // an earlier run's: compare, keep
                                 if (load_input(path_[kind], size_[kind]) != std::vector<std::uint8_t>(map_[kind], map_[kind] + size_[kind])) {
                                         std::cerr << "wdl differs from the existing " << path_[kind] << std::endl; std::exit(1);
                                 }
@@ -665,6 +686,7 @@ std::uint8_t probe_wdl(Pos const& p0)
         Material const m = material_of(p);
         std::uint64_t const i = mat_index(m).index(p);
         if (m == g_current) return wdl_of(g_sink->read(p.stm, p));
+        if (!writes_wdl_files()) return wdl_of(probe(p0));    // dtm: no wdl files, the class is in the byte
         return std::uint8_t(input_byte(m, WDL + p.stm, i >> 2) >> (2 * (i & 3)) & 3);
 }
 
@@ -1009,7 +1031,7 @@ void solve_group_cell8(Group const& g, DepthSink<std::uint16_t>& sink, Execution
                 std::size_t const n = std::size_t(std::min<std::uint64_t>(B, T - base));
                 std::vector<std::size_t> ks(streams.size());                   // the snapshots' chunks, side by side
                 std::iota(ks.begin(), ks.end(), std::size_t(0));
-                auto const unpack = [&](std::size_t k) {
+                auto const expand_block = [&](std::size_t k) {
                         ZSTD_outBuffer o{ streams[k].buf.data(), n, 0 };
                         while (o.pos < o.size) {
                                 std::size_t const r = ZSTD_decompressStream(streams[k].dx, &o, &streams[k].in);
@@ -1018,7 +1040,7 @@ void solve_group_cell8(Group const& g, DepthSink<std::uint16_t>& sink, Execution
                         }
                         windows[k] = { streams[k].buf.data(), snaps[k].window };
                 };
-                std::for_each(policy, ks.begin(), ks.end(), unpack);
+                std::for_each(policy, ks.begin(), ks.end(), expand_block);
                 windows.back() = { cell.data() + base, w };                    // the last window: the cells themselves
                 for_blocks(policy, n, [&](std::uint64_t lo, std::uint64_t hi) {
                         for (std::uint64_t j = lo; j < hi; ++j) {
@@ -1083,7 +1105,7 @@ void solve_group_cell8(Group const& g, DepthSink<std::uint16_t>& sink, Execution
 // have made it a WIN).
 //
 // The snapshot: pass 0 writes the depths of its PAWN_WINs per colour and per block of the sweeps (one byte per
-// position, zstd), with a mask of the depths in each block; the sweep of a colour unpacks only the blocks with a
+// position, zstd), with a mask of the depths in each block; the sweep of a colour expands only the blocks with a
 // PAWN_WIN of its depth, in step with its own blocks. The sweeps end past the deepest value written.
 namespace rtb {
 constexpr std::uint8_t ILLEGAL = 0, CAPT_WIN = 1, PAWN_WIN = 2, WIN_IN_ONE = 3, LOSS_IN_ONE = 0xf8, MATE = 0xf9,
@@ -1540,9 +1562,9 @@ struct Bytes {
         View table(int k) { return { std::span<std::uint8_t>(t).subspan(std::uint64_t(k) * P, P) }; }
 };
 
-// a view of a packed store (cells of 4 or 3 bits cannot be a span): the store and the side's first cell
+// a view of a store of 4- or 3-bit cells (they cannot be a span): the store and the side's first cell
 template<class Store>
-struct PackedView {
+struct BitsView {
         Store* s;
         int side;
         std::uint64_t b0;
@@ -1550,7 +1572,7 @@ struct PackedView {
         std::uint8_t operator[](std::uint64_t q) const { return get(q); }
         void put(std::uint64_t q, std::uint8_t c) const { s->put(b0 + q, c); }
         bool cas(std::uint64_t q, std::uint8_t& from, std::uint8_t to) const { return s->cas(b0 + q, from, to); }
-        bool same_cells(PackedView const& o) const { return s == o.s && side == o.side; }
+        bool same_cells(BitsView const& o) const { return s == o.s && side == o.side; }
         template<class F> void scan(std::uint64_t lo, std::uint64_t hi, std::array<std::uint8_t, 8> const& codes, std::uint8_t cu, std::uint8_t cc, std::uint64_t& und, F&& handle) const
         {
                 s->scan(side, lo, hi, codes, cu, cc, und, [&](std::uint64_t id) { handle(id - b0); });
@@ -1565,7 +1587,7 @@ struct Nibbles {
         std::vector<std::uint8_t> t;
         Nibbles(std::uint64_t p, std::uint8_t init, int = 2) : P(p), Pb((p + 1) / 2), t(2 * ((p + 1) / 2) + 8, std::uint8_t(init * 0x11)) {}
         std::size_t bytes() const { return t.size(); }
-        using View = PackedView<Nibbles>;
+        using View = BitsView<Nibbles>;
         View table(int k) { return { this, k, std::uint64_t(k) * P }; }
         std::uint64_t at(std::uint64_t id) const { return (id / P) * Pb + (id % P) / 2; }
         int shift(std::uint64_t id) const { return int(4 * ((id % P) & 1)); }
@@ -1620,14 +1642,14 @@ struct Nibbles {
 // 21 cells of 3 bits per 64-bit word, the colours apart (cell i of colour c in word c * Pw + i / 21). A block of a
 // sweep is not a whole number of words, so the owner's write is an atomic xor of the bits that change (it knows the
 // old code: nobody else writes its colour); cas swaps the word
-struct Packed3 {
+struct Bits3 {
         static constexpr int bits = 3;
         std::uint64_t P, Pw;
         std::vector<std::uint64_t> t;
         static constexpr std::uint64_t ones = 0x1249249249249249ull, low2 = 3 * ones, high = 4 * ones;
-        Packed3(std::uint64_t p, std::uint8_t init, int = 2) : P(p), Pw((p + 20) / 21), t(2 * ((p + 20) / 21) + 1, ones * init) {}
+        Bits3(std::uint64_t p, std::uint8_t init, int = 2) : P(p), Pw((p + 20) / 21), t(2 * ((p + 20) / 21) + 1, ones * init) {}
         std::size_t bytes() const { return 8 * t.size(); }
-        using View = PackedView<Packed3>;
+        using View = BitsView<Bits3>;
         View table(int k) { return { this, k, std::uint64_t(k) * P }; }
         std::uint64_t at(std::uint64_t id) const { return (id / P) * Pw + (id % P) / 21; }
         int shift(std::uint64_t id) const { return int(3 * ((id % P) % 21)); }
@@ -2109,7 +2131,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
 template<class ExecutionPolicy>
 void solve_group_eng(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPolicy const& policy)
 {
-        if (g_eng.bits == 3) solve_group_engine<eng::Packed3>(g, sink, policy, g_eng);
+        if (g_eng.bits == 3) solve_group_engine<eng::Bits3>(g, sink, policy, g_eng);
         else if (g_eng.bits == 4) solve_group_engine<eng::Nibbles>(g, sink, policy, g_eng);
         else solve_group_engine<eng::Bytes>(g, sink, policy, g_eng);
 }
@@ -3201,7 +3223,9 @@ void write_stats(std::string const& dir, Material c, MatIndex const& mi, DepthSi
                         if (ll > S.longest_loss || (ll == S.longest_loss && sl < S.slot_loss)) { S.longest_loss = ll; S.slot_loss = sl; }
                 });
         }
-        std::ofstream f(c.path(dir + "/" + metric_name()) + "-" + metric_name() + ".stats");
+        std::string const path = dir + "/" + store_metric() + "/log/gen/" + rel_path(c) + ".stats";
+        std::filesystem::create_directories(std::filesystem::path(path).parent_path());
+        std::ofstream f(path);
         f << "# " << c.name() << " " << metric_name() << ": legal positions per side to move; plies exact\n";
         for (int side : { 0, 1 }) {
                 Side& S = st[std::size_t(side)];
@@ -3217,12 +3241,15 @@ void write_stats(std::string const& dir, Material c, MatIndex const& mi, DepthSi
         }
 }
 
+template<class Value, class ExecutionPolicy>
+std::uint64_t write_probe_path(std::string const& dir, Material c, Value const& value, ExecutionPolicy const& policy);
+
 template<class ExecutionPolicy>
 bool build_material(std::string const& dir, Material c, ExecutionPolicy const& policy)
 {
         if (!stored(c)) { std::cerr << c.name() << " is the mirror of a stored material" << std::endl; return false; }
-        std::filesystem::create_directories(dir + "/" + metric_name() + "/" + c.tree());
-        std::filesystem::create_directories(dir + "/wdl/" + c.tree());
+        std::filesystem::create_directories(std::filesystem::path(tmp_path(dir, c, BYTES)).parent_path());
+        std::filesystem::create_directories(std::filesystem::path(probe_path(dir, c)).parent_path());
         g_dir = dir;
         g_current = c;
         MatIndex const& mi = mat_index(c);
@@ -3240,7 +3267,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         open_successors(c);
         g_frozen = true;
         std::unique_ptr<DepthSink<std::uint16_t>> sink;
-        if (g_group_files) sink = std::make_unique<GroupSink<std::uint16_t>>(dir + "/" + metric_name(), c, mi, groups);     // next to the depth files
+        if (g_group_files) sink = std::make_unique<GroupSink<std::uint16_t>>(dir + "/" + store_metric() + "/tmp", c, mi, groups);     // next to the tmp files
         else if (g_byte_sink) sink = std::make_unique<ByteSink>(dir, c, mi);
         else sink = std::make_unique<ArraySink<std::uint16_t>>(mi);
         g_sink = sink.get();
@@ -3285,7 +3312,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         }
         for (int side = 0; side < sides(c); ++side) {
                 if (bytes_sink) break;
-                std::string const pb = mat_path(dir, c, BYTES + side), pw = mat_path(dir, c, WDL + side);
+                std::string const pb = tmp_path(dir, c, BYTES + side), pw = tmp_path(dir, c, WDL + side);
                 std::ofstream fb(pb + ".tmp", std::ios::binary | std::ios::trunc), fw(pw + ".tmp", std::ios::binary | std::ios::trunc);
                 std::vector<std::uint8_t> bytes, wdl;
                 for (std::uint64_t lo = 0; lo < mi.size; lo += chunk) {
@@ -3317,18 +3344,23 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
                 fb.close();
                 fw.close();
                 std::filesystem::rename(pb + ".tmp", pb);
-                if (wdl_exists(pw)) {                          // built by another metric: compare, keep
+                if (!writes_wdl_files()) std::filesystem::remove(pw + ".tmp");          // dtm: no wdl tmp files
+                else if (wdl_exists(pw)) {                     // an earlier run's: compare, keep
                         std::uint64_t const ws = file_size(c, WDL + side);
                         if (load_input(pw + ".tmp", ws) != load_input(pw, ws)) { std::cerr << "wdl differs from the existing " << pw << std::endl; return false; }
                         std::filesystem::remove(pw + ".tmp");
                 } else std::filesystem::rename(pw + ".tmp", pw);
         }
         if (g_write_stats) write_stats(dir, c, mi, *sink, policy);
-        if (bytes_sink) bytes_sink->finish(policy);     // the four files from memory, compressed or raw
-        else if (g_compressed)                          // the build format, compressed: <name>.z for each of the four files
+        // the probe file, from the values in memory (as rtbgen compresses its tables before it exits); no wdl target
+        auto const tp = std::chrono::steady_clock::now();
+        std::uint64_t const probe_bytes = g_wdl_only ? 0 : write_probe_path(dir, c, [&](int s, std::uint64_t i) { return sink->at(s, i); }, policy);
+        double const t_probe = seconds_since(tp);
+        if (bytes_sink) bytes_sink->finish(policy);     // the tmp files from memory, compressed or raw
+        else if (g_compressed)                          // the format of the tmp files, compressed: <name>.z for each of the four files
                 for (int kind = 0; kind < 4; ++kind)
-                        if (std::filesystem::exists(mat_path(dir, c, kind)))   // (a wdl file kept from another metric is done)
-                                compress_file(mat_path(dir, c, kind), file_size(c, kind), policy);
+                        if (std::filesystem::exists(tmp_path(dir, c, kind)))   // (a wdl file kept from another metric is done)
+                                compress_file(tmp_path(dir, c, kind), file_size(c, kind), policy);
         g_sink = nullptr;
         g_frozen = false;
         g_stats.write = seconds_since(tw);
@@ -3338,6 +3370,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
                   << groups.size() << " groups, " << positions << " positions, " << mi.size << " slots, wins " << wins[0].load() << " / "
                   << wins[1].load() << ", losses " << losses[0].load() << " / " << losses[1].load() << " (White / Black to move), longest " << longest.load()
                   << " plies, peak RSS " << peak_rss_mb() << " MB, " << sec << " s" << std::endl;
+        if (!g_wdl_only) std::cout << "probe file " << probe_path(dir, c) << ": " << probe_bytes << " bytes, " << t_probe << " s" << std::endl;
         print_stats(c, positions, groups.size(), sec);
         return true;
 }
@@ -3369,7 +3402,7 @@ std::vector<Material> stored_materials_up_to(int n)
 }
 
 // plan: the jobs of a run to n pieces and what they keep on disk, counted in positions (a depth file holds one byte per
-// position before compression, a wdl file two bits). A material's build files are read only in pass 0 of the builds
+// position before compression, a wdl file two bits). A material's tmp files are read only in pass 0 of the builds
 // that one capture or promotion leads from, so they can go once the last of those has run. Printed as comments:
 //   the jobs and their positions
 //   the positions alive at the peak when the materials are built one after the other, in the order of the list and
@@ -3439,7 +3472,7 @@ void print_plan(std::vector<Material> const& mats)
         std::uint64_t n_one = 0;
         for (Material const c : mats) n_one += one_sided(c);
         std::cout << "# jobs: " << num(mats.size()) << " materials, " << num(total) << " positions (" << n_one << " materials are their own mirror image: White to move only)\n"
-                  << "# build files before compression (a depth byte per position, wdl two bits):\n"
+                  << "# tmp files before compression (a depth byte per position, wdl two bits):\n"
                   << "#   depth   " << bytes(total) << "\n"
                   << "#   wdl     " << bytes((total + 3) / 4) << "\n"
                   << "# depth bytes alive at the peak, a material's files released after the last build that reads them:\n"
@@ -3493,7 +3526,7 @@ bool verify_material(std::string const& dir, Material c, ExecutionPolicy const& 
         mat_index(mirror_of(c));
         open_successors(c);
         for (int kind : { int(BYTES), int(BYTES) + 1, int(WDL), int(WDL) + 1 })
-                if (!(g_wdl_only && kind < WDL) && (kind % 2 == 0 || !one_sided(c))) open_input(c, kind);
+                if (!(g_wdl_only && kind < WDL) && !(kind >= WDL && !writes_wdl_files()) && (kind % 2 == 0 || !one_sided(c))) open_input(c, kind);
         g_frozen = true;
         auto const t0 = std::chrono::steady_clock::now();
         std::atomic<std::uint64_t> checked{ 0 }, bad_s{ 0 }, bad_w{ 0 };
@@ -3521,7 +3554,7 @@ bool verify_material(std::string const& dir, Material c, ExecutionPolicy const& 
                                 checked += n; bad_s += bs;
                         });
                 g_frozen = false;
-                std::cout << "verify " << c.name() << " wdl: " << checked.load() << " positions, " << bad_s.load() << " differ from their successors, "
+                std::cout << "selfcheck " << c.name() << " wdl: " << checked.load() << " positions, " << bad_s.load() << " differ from their successors, "
                           << seconds_since(t0) << " s" << (bad_s == 0 ? ", ok" : ", DIFFERENCES") << std::endl;
                 return bad_s == 0;
         }
@@ -3540,7 +3573,7 @@ bool verify_material(std::string const& dir, Material c, ExecutionPolicy const& 
                 });
         g_frozen = false;
         bool const ok = bad_s == 0 && bad_w == 0;
-        std::cout << "verify " << c.name() << " " << metric_name() << ": " << checked.load() << " positions, " << bad_s.load()
+        std::cout << "selfcheck " << c.name() << " " << metric_name() << ": " << checked.load() << " positions, " << bad_s.load()
                   << " differ from their successors, " << bad_w.load() << " from the wdl files, " << seconds_since(t0) << " s"
                   << (ok ? ", ok" : ", DIFFERENCES") << std::endl;
         return ok;
@@ -3581,9 +3614,8 @@ bool check_order(std::string const& dir, int n)
         for (Material const c : stored_materials_up_to(n)) {
                 std::uint64_t const size = mat_index(c).size;
                 for (int s : { 0, 1 }) {
-                        std::uint64_t const ws = file_size(c, WDL + s);
-                        auto const w = load_side_wdl(dir, c, s);
-                        g_metric = Metric::dtz; auto const z = load_side_depths(dir, c, s);
+                        g_metric = Metric::dtz; auto const w = load_side_wdl(dir, c, s);           // the dtz run's wdl files
+                        auto const z = load_side_depths(dir, c, s);
                         g_metric = Metric::dtc; auto const x = load_side_depths(dir, c, s);
                         g_metric = Metric::dtm; auto const m = load_side_depths(dir, c, s);
                         for (std::uint64_t i = 0; i < size; ++i) {
@@ -3613,7 +3645,7 @@ std::string show_value(std::uint16_t v)
 //
 // The final files (as Syzygy's): per material the wdl for both sides to move, <dir>/probe/wdl/6x6/.../<wm>-<bm>-wdl-<wtm|btm>.z,
 // and the depth for one side, the one that compresses better, <dir>/probe/<metric>/...-<metric>-<wtm|btm>.z, in the
-// container of the build files (zstd blocks of 4 KiB) at zstd's level 19 (EGDB_PROBE_ZLEVEL). Don't-cares, filled with
+// container of the tmp files (zstd blocks of 4 KiB) at zstd's level 19 (EGDB_PROBE_ZLEVEL). Don't-cares, filled with
 // the previous stored value (runs extend): positions where the side to move must capture (the prober
 // searches the captures, into smaller materials); pending captures: the side to move has no capture and every move of
 // it leaves the opponent one (the prober searches its moves, one ply, into capture positions: never into another
@@ -3622,25 +3654,24 @@ std::string show_value(std::uint16_t v)
 // 0 .. 239 direct, 240 .. 255 escape tokens (no draw code). The side without a depth file is a one-ply search into the other.
 constexpr int PESC = 240;
 
-std::string probe_path(std::string const& dir, Material m, std::string const& kind, int side)
+std::string zprobe_path(std::string const& dir, Material m, std::string const& kind, int side)
 {
         return m.path(dir + "/probe/" + kind) + "-" + kind + (side == 0 ? "-wtm" : "-btm");
 }
 
-struct ProbeFiles { ZFile wdl[2]; int side = -1; ZFile depth; rpvf::File rp[2], rpd; rpvf::Flat rf[2], rfd; rpvf::Wide rw[2], rwd; rpvf::Syz rs[2], rsd; rpvf::Huff rh[2], rhd; sl::Table pg[2], pgd; sl::Package pack; };     // side: the depth file's side to move (-1: none)
+struct ProbeFiles { ZFile wdl[2]; int side = -1; ZFile depth; rpvf::File rp[2], rpd; rpvf::Flat rf[2], rfd; rpvf::Wide rw[2], rwd; rpvf::Syz rs[2], rsd; rpvf::Huff rh[2], rhd; sl::Table pg[2], pgd; sl::Package egdb; };     // side: the depth file's side to move (-1: none)
 // EGDB_WDL_RP=1: the prober reads the wdl values from the Re-Pair files (<wdl probe file>.rp, src/repair_vf.hpp;
-// written by `tbgen rpconvert`) straight from the mapping, instead of the zstd frames through the cache
+// written by `tbgen rpfiles`) straight from the mapping, instead of the zstd frames through the cache
 bool const g_wdl_rp = std::getenv("EGDB_WDL_RP") != nullptr;
 // EGDB_WDL_RP=flat: the flat files instead (<probe file>.rpf: 64-byte blocks and an Elias-Fano index)
 bool const g_rp_wide = g_wdl_rp && std::string(std::getenv("EGDB_WDL_RP")) == "wide";  // =wide: <probe file>.rpw, 12-bit codewords
 bool const g_rp_syz = g_wdl_rp && std::string(std::getenv("EGDB_WDL_RP")) == "syzygy";  // =syzygy: <probe file>.rps, the layout of the Syzygy tables
 // =huff8, =huff12: <probe file>.rph8 or .rph12, Huffman codes on 256 or 4,096 symbols in 64-byte blocks
 std::string const g_rp_huff = g_wdl_rp && std::string(std::getenv("EGDB_WDL_RP")).starts_with("huff") ? ".rph" + std::string(std::getenv("EGDB_WDL_RP")).substr(4) : "";
-// =page: the page layout of syzygy_layouts (written by `tbgen pgconvert`): wdl in 12-bit codes (<probe file>.pg12.*), the
+// =page: the page layout of syzygy_layouts (written by `tbgen pgfiles`): wdl in 12-bit codes (<probe file>.pg12.*), the
 // depth in Huffman codes (.pgh.*); =page12, =pageh: both in the one coding
-// =pack: the packaged file of the material (written by `tbgen pgpack`): one file with wdl for both sides and the depth
-std::string pack_path(std::string const& dir, Material m);
-std::string const g_rp_page = g_wdl_rp && (std::string(std::getenv("EGDB_WDL_RP")).starts_with("page") || std::string(std::getenv("EGDB_WDL_RP")) == "pack") ? std::string(std::getenv("EGDB_WDL_RP")) : "";
+// =egdb: the probe file of the material (written by tbgen build): one file with wdl for both sides and the depth
+std::string const g_rp_page = g_wdl_rp && (std::string(std::getenv("EGDB_WDL_RP")).starts_with("page") || std::string(std::getenv("EGDB_WDL_RP")) == "egdb") ? std::string(std::getenv("EGDB_WDL_RP")) : "";
 bool const g_rp_flat = g_wdl_rp && (g_rp_wide || std::string(std::getenv("EGDB_WDL_RP")) == "flat");
 std::map<Material, ProbeFiles> g_probe;                 // opened before any parallel use, then only read
 
@@ -3650,38 +3681,38 @@ void open_probe(std::string const& dir, std::vector<Material> const& ms)
         g_probe.clear();
         for (Material const m : ms) {
                 std::uint64_t const size = mat_index(m).size;
-                if (g_rp_page == "pack") {
-                        if (!std::filesystem::exists(pack_path(dir, m))) { std::cerr << "no packaged file for " << m.name() << std::endl; std::exit(1); }
+                if (g_rp_page == "egdb") {                       // the probe files, <dir>/<metric>/<np>/<wp-bp>/<wm-bm>.egdb
+                        if (!std::filesystem::exists(probe_path(dir, m))) { std::cerr << "no probe file for " << m.name() << std::endl; std::exit(1); }
                         ProbeFiles& f = g_probe[m];
                         std::string why;
-                        if (!sl::open_package(pack_path(dir, m), f.pack, &why)) { std::cerr << why << std::endl; std::exit(1); }
-                        for (std::size_t k = 0; k < f.pack.dir.size(); ++k) {
-                                sl::PackEntry const& e = f.pack.dir[k];
-                                if (e.kind == 0) f.pg[e.side] = f.pack.tables[k];
-                                else { f.pgd = f.pack.tables[k]; f.side = int(e.side); }
+                        if (!sl::open_package(probe_path(dir, m), f.egdb, &why)) { std::cerr << why << std::endl; std::exit(1); }
+                        for (std::size_t k = 0; k < f.egdb.dir.size(); ++k) {
+                                sl::PackEntry const& e = f.egdb.dir[k];
+                                if (e.kind == 0) f.pg[e.side] = f.egdb.tables[k];
+                                else { f.pgd = f.egdb.tables[k]; f.side = int(e.side); }
                         }
                         // a copied Table must point into its own grammar
                         for (sl::Table* t : { &f.pg[0], &f.pg[1], &f.pgd }) { t->len = t->g.len.data(); t->left = t->g.left.data(); t->right = t->g.right.data(); t->val = t->g.val.data(); t->val12 = t->g.val12.data(); }
                         continue;
                 }
-                if (!std::filesystem::exists(zpath(probe_path(dir, m, "wdl", 0))) || !std::filesystem::exists(zpath(probe_path(dir, m, "wdl", 1)))) continue;
+                if (!std::filesystem::exists(zpath(zprobe_path(dir, m, "wdl", 0))) || !std::filesystem::exists(zpath(zprobe_path(dir, m, "wdl", 1)))) continue;
                 ProbeFiles& f = g_probe[m];
                 for (int side : { 0, 1 }) {
-                        f.wdl[side] = open_zfile(probe_path(dir, m, "wdl", side), (size + 3) / 4);
+                        f.wdl[side] = open_zfile(zprobe_path(dir, m, "wdl", side), (size + 3) / 4);
                         if (!g_rp_page.empty()) {
                                 std::string why;
-                                if (!sl::open_table(probe_path(dir, m, "wdl", side) + (g_rp_page == "pageh" ? ".pgh" : ".pg12"), f.pg[side], &why)) { std::cerr << why << std::endl; std::exit(1); }
-                                if (std::string const d = probe_path(dir, m, metric_name(), side); std::filesystem::exists(zpath(d))) {
+                                if (!sl::open_table(zprobe_path(dir, m, "wdl", side) + (g_rp_page == "pageh" ? ".pgh" : ".pg12"), f.pg[side], &why)) { std::cerr << why << std::endl; std::exit(1); }
+                                if (std::string const d = zprobe_path(dir, m, metric_name(), side); std::filesystem::exists(zpath(d))) {
                                         f.depth = open_zfile(d, size); f.side = side;
                                         if (!sl::open_table(d + (g_rp_page == "page12" ? ".pg12" : ".pgh"), f.pgd, &why)) { std::cerr << why << std::endl; std::exit(1); }
                                 }
                                 continue;
                         }
-                        if (std::string const rp = probe_path(dir, m, "wdl", side) + (!g_rp_huff.empty() ? g_rp_huff : g_rp_syz ? ".rps" : g_rp_wide ? ".rpw" : g_rp_flat ? ".rpf" : ".rp"); g_wdl_rp && std::filesystem::exists(rp)) {
+                        if (std::string const rp = zprobe_path(dir, m, "wdl", side) + (!g_rp_huff.empty() ? g_rp_huff : g_rp_syz ? ".rps" : g_rp_wide ? ".rpw" : g_rp_flat ? ".rpf" : ".rp"); g_wdl_rp && std::filesystem::exists(rp)) {
                                 std::uint8_t const* const mp = map_file(rp, std::size_t(std::filesystem::file_size(rp)));
                                 if (!g_rp_huff.empty()) f.rh[side] = rpvf::open_huff(mp); else if (g_rp_syz) f.rs[side] = rpvf::open_syz(mp); else if (g_rp_wide) f.rw[side] = rpvf::open_wide(mp); else if (g_rp_flat) f.rf[side] = rpvf::open_flat(mp); else f.rp[side] = rpvf::open(mp);
                         }
-                        std::string const d = probe_path(dir, m, metric_name(), side);
+                        std::string const d = zprobe_path(dir, m, metric_name(), side);
                         if (std::filesystem::exists(zpath(d))) {
                                 f.depth = open_zfile(d, size); f.side = side;
                                 if (std::string const rp = d + (!g_rp_huff.empty() ? g_rp_huff : g_rp_syz ? ".rps" : g_rp_wide ? ".rpw" : g_rp_flat ? ".rpf" : ".rp"); g_wdl_rp && std::filesystem::exists(rp)) {
@@ -3733,7 +3764,7 @@ bool pending_capture(MoveList const& ml)
 bool dont_care(MoveList const& ml) { return !ml.empty() && (is_capture(*ml.begin()) || pending_capture(ml)); }
 
 // win, draw or loss for the side to move, from the probe files only
-// Which positions the wdl probe files leave out (EGDB_WDL_DC; the converter and the prober must agree):
+// Which positions the wdl probe files leave out (EGDB_WDL_DC; the writer of the probe files and the prober must agree):
 //   pending  (default) the side to move must capture, or every move leaves the opponent a capture
 //   capture  only: the side to move must capture. Stored = one capture test; non-side captures and pending captures kept
 //   either   either side could capture (Chinook's rule); resolving the others has no bound: for size comparisons
@@ -3779,8 +3810,8 @@ std::uint8_t pwdl_quiet(Pos const& p0)
 }
 
 // The same for n quiet positions at once (at most 64), in steps over all of them so that their memory fetches overlap:
-// the index of each and the search for its block, then the line within the block, then the value. With the packaged
-// files these are the three steps of syzygy_layouts; with the zstd files the block is found in the cache of
+// the index of each and the search for its block, then the line within the block, then the value. With the probe
+// files (.egdb) these are the three steps of syzygy_layouts; with the zstd files the block is found in the cache of
 // decompressed blocks, its byte is asked for, and read in a second step.
 void pwdl_quiet_batch(Pos const* ps, std::size_t n, std::uint8_t* out)
 {
@@ -3946,13 +3977,14 @@ std::uint16_t pvalue(Pos const& p0)
         return r == WDL_WIN ? win(dtm ? 2 * c + 1 : c) : loss(dtm ? 2 * c : c);
 }
 
-// convert <dir> wp bp wm bm <metric>: the material's build files into probe files (the wdl files only if no metric wrote
-// them yet), then a check through the prober of every stride-th slot of both sides against the build values. The
-// materials its moves lead into must have their probe files already.
+// zprobe <dir> wp bp wm bm <metric> (development): the material's tmp files into the earlier zstd files of the probe
+// format (<dir>/probe/: the wdl of both sides, the depth of one, zstd level 19), which the research commands below read
+// (rpfiles, pgfiles, pgorder, probebench), then a check through the prober of every stride-th slot of both sides
+// against the build values. The materials its moves lead into must have theirs already.
 std::vector<std::uint16_t> pg_values(std::string const& path, std::uint64_t size, bool depth);
 
 template<class ExecutionPolicy>
-bool convert_material(std::string const& dir, Material c, int stride, ExecutionPolicy const& policy)
+bool zprobe_material(std::string const& dir, Material c, int stride, ExecutionPolicy const& policy)
 {
         if (!stored(c)) { std::cerr << c.name() << " is the mirror of a stored material" << std::endl; return false; }
         g_dir = dir;
@@ -3962,8 +3994,11 @@ bool convert_material(std::string const& dir, Material c, int stride, ExecutionP
         bool const dtm = g_metric == Metric::dtm;
         std::array<std::vector<std::uint16_t>, 2> dep;
         std::array<std::vector<std::uint8_t>, 2> wdl;
-        for (int s : { 0, 1 }) { dep[std::size_t(s)] = load_side_depths(dir, c, s); wdl[std::size_t(s)] = load_side_wdl(dir, c, s); }
-        auto const value = [&](int s, std::uint64_t i) { return from_depth(g_metric, dep[std::size_t(s)][i], wdl_bits(wdl[std::size_t(s)].data(), i)); };
+        for (int s : { 0, 1 }) {
+                dep[std::size_t(s)] = load_side_depths(dir, c, s);
+                if (!dtm) wdl[std::size_t(s)] = load_side_wdl(dir, c, s);      // dtm: the class is in the byte
+        }
+        auto const value = [&](int s, std::uint64_t i) { return from_depth(g_metric, dep[std::size_t(s)][i], dtm ? std::uint8_t(0) : wdl_bits(wdl[std::size_t(s)].data(), i)); };
         // don't-cares: bit 0 the wdl (must capture, pending capture), bit 1 the depth (also a draw)
         std::array<std::vector<std::uint8_t>, 2> dc{ std::vector<std::uint8_t>(size), std::vector<std::uint8_t>(size) };
         std::atomic<std::uint64_t> n_capture{ 0 }, n_pending{ 0 }, n_draw{ 0 };
@@ -4012,50 +4047,26 @@ bool convert_material(std::string const& dir, Material c, int stride, ExecutionP
                         ex.emplace_back(i, std::uint8_t((cd - PESC) % ZRANGE));
                 }
         };
-        std::filesystem::create_directories(std::filesystem::path(probe_path(dir, c, "wdl", 0)).parent_path());
-        std::filesystem::create_directories(std::filesystem::path(probe_path(dir, c, metric_name(), 0)).parent_path());
-        bool const have_wdl = std::filesystem::exists(zpath(probe_path(dir, c, "wdl", 0))) && std::filesystem::exists(zpath(probe_path(dir, c, "wdl", 1)));
+        std::filesystem::create_directories(std::filesystem::path(zprobe_path(dir, c, "wdl", 0)).parent_path());
+        std::filesystem::create_directories(std::filesystem::path(zprobe_path(dir, c, metric_name(), 0)).parent_path());
+        bool const have_wdl = std::filesystem::exists(zpath(zprobe_path(dir, c, "wdl", 0))) && std::filesystem::exists(zpath(zprobe_path(dir, c, "wdl", 1)));
         std::uint64_t zw = 0, zd[2]{};
         for (int s : { 0, 1 }) {
                 if (!have_wdl) {                                        // both sides
                         std::vector<std::uint8_t> w;
                         encode_wdl(s, w);
-                        compress_buffer(w.data(), wsize, probe_path(dir, c, "wdl", s), policy, nullptr, 256, g_probe_level);
+                        compress_buffer(w.data(), wsize, zprobe_path(dir, c, "wdl", s), policy, nullptr, 256, g_probe_level);
                 }
-                zw += std::filesystem::file_size(zpath(probe_path(dir, c, "wdl", s)));
+                zw += std::filesystem::file_size(zpath(zprobe_path(dir, c, "wdl", s)));
                 std::vector<std::uint8_t> d;
                 Extras ex;
                 encode_depth(s, d, ex);
-                compress_buffer(d.data(), size, probe_path(dir, c, metric_name(), s), policy, &ex, PESC, g_probe_level);
-                zd[s] = std::filesystem::file_size(zpath(probe_path(dir, c, metric_name(), s)));
+                compress_buffer(d.data(), size, zprobe_path(dir, c, metric_name(), s), policy, &ex, PESC, g_probe_level);
+                zd[s] = std::filesystem::file_size(zpath(zprobe_path(dir, c, metric_name(), s)));
         }
         int const side = zd[1] < zd[0] ? 1 : 0;                         // the depth file that compresses better
-        std::filesystem::remove(zpath(probe_path(dir, c, metric_name(), 1 - side)));
+        std::filesystem::remove(zpath(zprobe_path(dir, c, metric_name(), 1 - side)));
         double const t_write = seconds_since(t0);
-        // every stored value, read back from the probe files as written: the wdl of every position of both sides that is
-        // not a don't-care, the depth of every such position of the depth file's side, against the build files
-        auto const t_full = std::chrono::steady_clock::now();
-        std::uint64_t full_checked = 0, full_bad = 0;
-        for (int s : { 0, 1 }) {
-                std::vector<std::uint16_t> const w = pg_values(probe_path(dir, c, "wdl", s), size, false);
-                std::vector<std::uint16_t> d;
-                if (s == side) d = pg_values(probe_path(dir, c, metric_name(), s), size, true);
-                std::atomic<std::uint64_t> k{ 0 }, e{ 0 };
-                for_blocks(policy, size, [&](std::uint64_t a, std::uint64_t b) {
-                        std::uint64_t kk = 0, ee = 0;
-                        for (std::uint64_t i = a; i < b; ++i) {
-                                std::uint8_t const f = dc[std::size_t(s)][i];
-                                std::uint16_t const v = value(s, i);
-                                if (!(f & 1)) { ++kk; if (w[i] != wdl_of(v)) ++ee; }
-                                if (s == side && !(f & 2)) { ++kk; if (d[i] != (dtm ? plies(v) / 2 : plies(v))) ++ee; }
-                        }
-                        k += kk; e += ee;
-                });
-                full_checked += k; full_bad += e;
-        }
-        std::cout << "probe files read back: " << full_checked << " stored values (every position that is not a don't-care), "
-                  << full_bad << " differ from the build, " << seconds_since(t_full) << " s" << std::endl;
-        if (full_bad != 0) return false;
         // check through the prober: every stride-th slot of both sides; the probe files of the material and of those
         // reachable from it (not of others, which other conversions may be writing)
         std::vector<Material> need{ c };                                // c and every material reachable from it: the
@@ -4089,7 +4100,7 @@ bool convert_material(std::string const& dir, Material c, int stride, ExecutionP
                         bad += e; gave_up += g; quiet += q;
                         pb_limit = 0;
                 });
-        std::cout << "convert " << c.name() << " " << metric_name() << ": wdl both sides " << zw << " bytes, " << metric_name()
+        std::cout << "zprobe " << c.name() << " " << metric_name() << ": wdl both sides " << zw << " bytes, " << metric_name()
                   << " side " << (side == 0 ? "wtm" : "btm") << " " << zd[side] << " bytes (" << size << " slots; don't-cares: "
                   << n_capture.load() << " captures, " << n_pending.load() << " pending captures, " << n_draw.load() << " draws), "
                   << t_write << " s; checked " << checked.load() << " positions (every " << stride << "th slot), " << bad.load()
@@ -4100,21 +4111,21 @@ bool convert_material(std::string const& dir, Material c, int stride, ExecutionP
 
 // probe <dir> <metric> [FEN...]: the value of each position (default: the start position) and of each of its moves,
 // from the finished files under <dir>
-// pgconvert: every probe file of the store in the page layout of syzygy_layouts (4 KiB pages of 64-byte lines with a
+// pgfiles: every zstd probe-format file of the store in the page layout of syzygy_layouts (4 KiB pages of 64-byte lines with a
 // 16-bit position count per line, a page index beside them), twice: in 12-bit codes (<name>.pg12.*) and in Huffman
 // codes (<name>.pgh.*), each with a grammar made for it, and every slot looked up and compared. A depth is stored as
 // its index in full (the grammar's terminals hold 12 bits), so the escape tokens are gone.
 // EGDB_PG_MAXLEN: the longest symbol (default 4096 positions).
 template<class ExecutionPolicy>
-bool pg_convert(std::string const& dir, int n, ExecutionPolicy const& policy)
+bool pg_files(std::string const& dir, int n, ExecutionPolicy const& policy)
 {
         g_dir = dir;
         struct Job { Material m; int side; bool depth; };
         std::vector<Job> jobs;
         for (Material const m : stored_materials_up_to(n))
                 for (int side : { 0, 1 }) {
-                        if (std::filesystem::exists(zpath(probe_path(dir, m, "wdl", side)))) jobs.push_back({ m, side, false });
-                        if (std::filesystem::exists(zpath(probe_path(dir, m, metric_name(), side)))) jobs.push_back({ m, side, true });
+                        if (std::filesystem::exists(zpath(zprobe_path(dir, m, "wdl", side)))) jobs.push_back({ m, side, false });
+                        if (std::filesystem::exists(zpath(zprobe_path(dir, m, metric_name(), side)))) jobs.push_back({ m, side, true });
                 }
         for (auto const& j : jobs) mat_index(j.m).size;
         std::uint32_t const maxlen = std::getenv("EGDB_PG_MAXLEN") ? std::uint32_t(std::atoll(std::getenv("EGDB_PG_MAXLEN"))) : 4096;
@@ -4124,7 +4135,7 @@ bool pg_convert(std::string const& dir, int n, ExecutionPolicy const& policy)
         auto const t0 = std::chrono::steady_clock::now();
         std::for_each(policy, jobs.begin(), jobs.end(), [&](Job const& j) {
                 std::uint64_t const size = mat_index(j.m).size;                 // slots
-                std::string const path = probe_path(dir, j.m, j.depth ? metric_name() : "wdl", j.side);
+                std::string const path = zprobe_path(dir, j.m, j.depth ? metric_name() : "wdl", j.side);
                 ZFile const z = open_zfile(path, j.depth ? size : (size + 3) / 4);
                 // the file's values (a depth: its index), front to back
                 std::vector<std::uint16_t> v; v.reserve(size);
@@ -4197,7 +4208,7 @@ bool pg_convert(std::string const& dir, int n, ExecutionPolicy const& policy)
                 zb[j.depth] += zsize; ++files[j.depth]; positions += size; bad += wrong;
                 if (is_big) { zbig[j.depth] += zsize; ++nbig[j.depth]; }
         });
-        std::cout << "pgconvert: " << jobs.size() << " files, " << positions.load() << " positions, " << bad.load() << " lookups differ, " << skipped.load()
+        std::cout << "pgfiles: " << jobs.size() << " files, " << positions.load() << " positions, " << bad.load() << " lookups differ, " << skipped.load()
                   << " files skipped (more than 255 values), " << seconds_since(t0) << " s\n";
         for (int d : { 0, 1 }) {
                 std::cout << "  " << (d ? metric_name() : "wdl") << ": " << files[d].load() << " files, zstd " << zb[d].load() << " bytes\n";
@@ -4213,9 +4224,8 @@ bool pg_convert(std::string const& dir, int n, ExecutionPolicy const& policy)
         return bad.load() == 0;
 }
 
-// ---- pgpack: one packaged file per material (syzygy_layouts/package.hpp)
+// ---- the probe files, one per material (the file format of syzygy_layouts)
 
-std::string pack_path(std::string const& dir, Material m) { return m.path(dir + "/probe/" + metric_name() + "-pack") + ".egdb"; }
 
 // the values of a probe file, front to back (a depth: its index in full)
 std::vector<std::uint16_t> pg_values(std::string const& path, std::uint64_t size, bool depth)
@@ -4281,143 +4291,93 @@ sl::Packed pg_build(std::vector<std::uint16_t> const& v, bool huff, std::uint32_
         return huff ? sl::build<sl::LB64>(S, "h") : sl::build<sl::LC0>(S, "12");
 }
 
-// pgpack <dir> n: every material of the store with probe files as one packaged file, <dir>/probe/<metric>-pack/...:
-// wdl for white and for black to move in 12-bit codes, the depth of its one side in Huffman codes (EGDB_PG_WDL=h,
-// EGDB_PG_DEPTH=12: the other coding). Each file is written once, reopened, and every slot of its sub-tables looked up
-// and compared with the probe files' values.
-template<class ExecutionPolicy>
-bool pg_pack(std::string const& dir, int n, ExecutionPolicy const& policy)
+// The probe file of material c (one per material, the format the search reads): the wdl of both sides to move in 12-bit
+// codes and the depth (dtm in moves, its class from the wdl; dtc and dtz in plies) of one side in Huffman codes, the side
+// whose sub-table is the smaller, each a RePair grammar over 4 KiB pages (the file format of syzygy_layouts), written once.
+// Don't-cares (EGDB_WDL_DC): positions where the side to move must capture, and pending captures (every move leaves the
+// opponent a capture): resolved by the prober's search; in the depth sub-table also the draws (the wdl says draw). A
+// don't-care takes the value before it (runs extend): in the wdl the previous value, in the depth the previous one
+// below the escape range. value(s, i): the value of slot i with side s to move. No checks: tbver verifies probe files.
+// Returns the file's bytes.
+template<class Value, class ExecutionPolicy>
+std::uint64_t write_probe_path(std::string const& dir, Material c, Value const& value, ExecutionPolicy const& policy)
 {
-        g_dir = dir;
-        std::vector<Material> mats;
-        for (Material const m : stored_materials_up_to(n))
-                if (std::filesystem::exists(zpath(probe_path(dir, m, "wdl", 0))) && std::filesystem::exists(zpath(probe_path(dir, m, "wdl", 1)))) mats.push_back(m);
-        for (Material const m : mats) mat_index(m).size;
-        std::uint32_t const maxlen = std::getenv("EGDB_PG_MAXLEN") ? std::uint32_t(std::atoll(std::getenv("EGDB_PG_MAXLEN"))) : 4096;
-        bool const wdl_huff = std::getenv("EGDB_PG_WDL") && std::string(std::getenv("EGDB_PG_WDL")) == "h";
-        bool const depth_huff = !(std::getenv("EGDB_PG_DEPTH") && std::string(std::getenv("EGDB_PG_DEPTH")) == "12");
-        std::atomic<std::uint64_t> zb[2]{}, coded[2]{}, positions{ 0 }, bad{ 0 }, consts{ 0 }, subs{ 0 };
-        std::atomic<std::uint64_t> file{ 0 }, directory{ 0 }, grammar{ 0 }, index{ 0 }, small{ 0 }, data{ 0 }, alignment{ 0 }, headers{ 0 }, line_padding{ 0 };
-        std::atomic<std::uint64_t> zbig{ 0 }, pbig{ 0 }, nbig{ 0 };
-        auto const t0 = std::chrono::steady_clock::now();
-        std::for_each(policy, mats.begin(), mats.end(), [&](Material const m) {
-                std::uint64_t const size = mat_index(m).size;
-                struct Sub { std::uint32_t kind, side; std::vector<std::uint16_t> v; sl::Packed p; };
-                std::vector<Sub> s;
-                std::uint64_t zsum = 0;
-                for (int side : { 0, 1 }) {
-                        std::string const path = probe_path(dir, m, "wdl", side);
-                        s.push_back({ 0, std::uint32_t(side), pg_values(path, size, false), {} });
-                        zsum += std::filesystem::file_size(zpath(path)); zb[0] += std::filesystem::file_size(zpath(path));
-                }
-                for (int side : { 0, 1 })
-                        if (std::string const path = probe_path(dir, m, metric_name(), side); std::filesystem::exists(zpath(path))) {
-                                s.push_back({ 1, std::uint32_t(side), pg_values(path, size, true), {} });
-                                zsum += std::filesystem::file_size(zpath(path)); zb[1] += std::filesystem::file_size(zpath(path));
+        MatIndex const& mi = mat_index(c);
+        std::uint64_t const size = mi.size;
+        bool const dtm = g_metric == Metric::dtm;
+        // don't-cares: bit 0 the wdl, bit 1 the depth
+        std::array<std::vector<std::uint8_t>, 2> dc{ std::vector<std::uint8_t>(size), std::vector<std::uint8_t>(size) };
+        for (int s : { 0, 1 })
+                for_blocks(policy, size, [&](std::uint64_t a, std::uint64_t b) {
+                        for (std::uint64_t i = a; i < b; ++i) {
+                                Pos p;
+                                std::uint8_t f = 0;
+                                mi.pos(i, s, p);
+                                auto const ml = moves(p);
+                                if (!ml.empty() && is_capture(*ml.begin())) f = 3;
+                                else if (g_wdl_dc == 2) {               // either: also where only the other side could capture
+                                        Pos o = p; o.stm = 1 - p.stm;
+                                        if (has_capture(o)) f = 3;
+                                        else if (value(s, i) == 0) f = 2;
+                                }
+                                else if (pending_capture(ml)) f = g_wdl_dc == 0 ? 3 : 2;      // the depth always leaves it out
+                                else if (value(s, i) == 0) f = 2;
+                                dc[std::size_t(s)][i] = f;
                         }
-                std::vector<sl::PackItem> items;
-                for (Sub& x : s) {
-                        x.p = pg_build(x.v, x.kind ? depth_huff : wdl_huff, maxlen, m.name());
-                        coded[x.kind] += (x.p.st.code_bits + 7) / 8; headers += x.p.st.header; consts += x.p.is_const; ++subs;
-                }
-                for (Sub const& x : s) items.push_back({ x.kind, x.side, &x.p });
-                sl::PackSizes z;
-                std::vector<std::uint8_t> const bytes = sl::pack(items, &z);
-                std::string const out = pack_path(dir, m);
-                std::filesystem::create_directories(std::filesystem::path(out).parent_path());
-                sl::write_file(out, bytes.data(), bytes.size());
-                sl::Package K;
-                std::string why;
-                if (!sl::open_package(out, K, &why)) { std::cerr << why << std::endl; std::exit(1); }
-                std::uint64_t wrong = 0;
-                for (std::size_t k = 0; k < s.size(); ++k) {
-                        sl::Table const& T = K.tables[k];
-                        for (std::uint64_t i = 0; i < size; ++i) wrong += T.fn(T, i) != int(s[k].v[i]);
-                }
-                bad += wrong; positions += size * s.size();
-                file += z.file; directory += z.directory; grammar += z.grammar; index += z.index; small += z.small_data; data += z.data; alignment += z.alignment;
-                if (zsum >= 65536) { zbig += zsum; pbig += z.file; ++nbig; }
-        });
-        std::uint64_t const zall = zb[0].load() + zb[1].load();
-        std::cout << "pgpack: " << mats.size() << " materials, " << subs.load() << " sub-tables (" << consts.load() << " a single value), " << positions.load() << " positions looked up, "
-                  << bad.load() << " differ, " << seconds_since(t0) << " s\n"
-                  << "  zstd probe files: wdl " << zb[0].load() << " + " << metric_name() << " " << zb[1].load() << " = " << zall << " bytes\n"
-                  << "  packaged files (wdl " << (wdl_huff ? "Huffman" : "12-bit") << ", " << metric_name() << " " << (depth_huff ? "Huffman" : "12-bit") << "): " << file.load() << " bytes ("
-                  << 100.0 * double(file.load()) / double(std::max<std::uint64_t>(1, zall)) << " % of zstd)\n"
-                  << "    headers and directories " << directory.load() << ", grammars and code tables " << grammar.load() << ", page indexes " << index.load()
-                  << ", pages of small sub-tables " << small.load() << ", pages of the others " << data.load() << ", alignment and the closing bytes " << alignment.load() + 64 * mats.size() << "\n"
-                  << "    of the pages: codes of wdl " << coded[0].load() << ", of " << metric_name() << " " << coded[1].load() << ", page headers " << headers.load() << "\n"
-                  << "  the " << nbig.load() << " materials of at least 64 KiB as zstd: zstd " << zbig.load() << ", packaged " << pbig.load() << " ("
-                  << 100.0 * double(pbig.load()) / double(std::max<std::uint64_t>(1, zbig.load())) << " %)" << std::endl;
-        return bad.load() == 0;
-}
-
-// pack <dir> wp bp wm bm: one material's packaged file (Ronald's one file per material: the wdl of both sides and the
-// depth of one side, see pgpack) from its probe files, written once; then every value of every sub-table is read back
-// from the file and compared with the probe files.
-template<class ExecutionPolicy>
-bool pack_material(std::string const& dir, Material c, ExecutionPolicy const&)
-{
-        if (!stored(c)) { std::cerr << c.name() << " is the mirror of a stored material" << std::endl; return false; }
-        g_dir = dir;
-        auto const t0 = std::chrono::steady_clock::now();
-        std::uint64_t const size = mat_index(c).size;
+                });
         std::uint32_t const maxlen = std::getenv("EGDB_PG_MAXLEN") ? std::uint32_t(std::atoll(std::getenv("EGDB_PG_MAXLEN"))) : 4096;
-        struct Sub { std::uint32_t kind, side; std::vector<std::uint16_t> v; sl::Packed p; };
-        std::vector<Sub> sub;
-        for (int side : { 0, 1 }) sub.push_back({ 0, std::uint32_t(side), pg_values(probe_path(dir, c, "wdl", side), size, false), {} });
-        for (int side : { 0, 1 })
-                if (std::string const path = probe_path(dir, c, metric_name(), side); std::filesystem::exists(zpath(path)))
-                        sub.push_back({ 1, std::uint32_t(side), pg_values(path, size, true), {} });
-        if (sub.size() != 3) { std::cerr << c.name() << ": expected the wdl files of both sides and one depth file" << std::endl; return false; }
-        std::vector<sl::PackItem> items;
-        for (Sub& x : sub) x.p = pg_build(x.v, x.kind == 1, maxlen, c.name());
-        for (Sub const& x : sub) items.push_back({ x.kind, x.side, &x.p });
-        sl::PackSizes z;
-        std::vector<std::uint8_t> const bytes = sl::pack(items, &z);
-        std::string const out = pack_path(dir, c);
+        std::array<sl::Packed, 2> w, d;
+        for (int s : { 0, 1 }) {
+                std::vector<std::uint16_t> wv(size), dv(size);
+                std::uint16_t pw = WDL_DRAW, pd = 0;
+                for (std::uint64_t i = 0; i < size; ++i) {
+                        std::uint8_t const f = dc[std::size_t(s)][i];
+                        std::uint16_t const v = f == 3 ? 0 : value(s, i);
+                        wv[i] = pw = f & 1 ? pw : std::uint16_t(wdl_of(v));
+                        if (f & 2) { dv[i] = pd; continue; }
+                        int const cd = dtm ? plies(v) / 2 : plies(v);
+                        dv[i] = std::uint16_t(cd);
+                        if (cd < PESC) pd = std::uint16_t(cd);
+                }
+                w[std::size_t(s)] = pg_build(wv, false, maxlen, c.name());
+                d[std::size_t(s)] = pg_build(dv, true, maxlen, c.name());
+        }
+        auto const alone = [&](sl::Packed const& p) { return sl::pack({ sl::PackItem{ 1, 0, &p } }).size(); };
+        int const side = alone(d[1]) < alone(d[0]) ? 1 : 0;           // the depth sub-table that is the smaller
+        std::vector<sl::PackItem> const items{ { 0, 0, &w[0] }, { 0, 1, &w[1] }, { 1, std::uint32_t(side), &d[std::size_t(side)] } };
+        std::vector<std::uint8_t> const bytes = sl::pack(items);
+        std::string const out = probe_path(dir, c);
         std::filesystem::create_directories(std::filesystem::path(out).parent_path());
         sl::write_file(out + ".tmp", bytes.data(), bytes.size());
-        sl::Package K;
-        std::string why;
-        if (!sl::open_package(out + ".tmp", K, &why)) { std::cerr << why << std::endl; return false; }
-        std::uint64_t wrong = 0;
-        for (std::size_t k = 0; k < sub.size(); ++k) {
-                sl::Table const& T = K.tables[k];
-                for (std::uint64_t i = 0; i < size; ++i) wrong += T.fn(T, i) != int(sub[k].v[i]);
-        }
-        std::cout << "pack " << c.name() << ": " << z.file << " bytes; " << 3 * size << " values read back, " << wrong << " differ from the probe files, "
-                  << seconds_since(t0) << " s" << std::endl;
-        if (wrong != 0) return false;
         std::filesystem::rename(out + ".tmp", out);
-        return true;
+        return bytes.size();
 }
 
-// pkverify <dir> wp bp wm bm: Ronald's rtbver for a packaged file. The material's values are rebuilt from its packaged
-// file alone, as an engine sees them, and every position of both sides is checked against its moves:
+// tbver <dir> wp bp wm bm (the program tbver, Ronald's rtbver): ver of a material's probe file. Its values are rebuilt
+// from the probe file alone, as the search sees them, and every position of both sides is checked against its moves:
 //   stored    the depth side's depths (moves for dtm, the class from the stored wdl) and every stored draw
 //   captures  a position whose side to move must capture: the best of its captures, into smaller materials
 //   pending   a position whose every move leaves the opponent a capture: the best of its moves (one ply)
 //   the rest  the other side's positions: the best of their moves, into the depth side; their wdl is stored
-// The other materials are read from their verified tables: <dir>/verified/, in the layout of the build files, written
-// by this command for every material it has verified (so a material is verified after those its moves lead into, and
-// only from files that were themselves verified). Then every position: its value equals the best of its moves, and
-// its wdl, where the file stores one, the stored wdl.
+// The other materials are read from their tmp files (<dir>/<metric>/tmp/). Then every position: its value equals the
+// best of its moves, and its wdl, where the file stores one, the stored wdl; and the rebuilt table equals the material's
+// own tmp file, position by position. A material's ver runs after those of the materials its moves lead into, so
+// the tmp files it reads were each found equal to a probe file that passed its ver. EGDB_TBVER_FAULT=k changes one
+// stored depth (the first from slot k on) before the check, to test it.
 template<class ExecutionPolicy>
-bool pk_verify(std::string const& dir, Material c, ExecutionPolicy const& policy)
+bool tbver_material(std::string const& dir, Material c, ExecutionPolicy const& policy)
 {
         if (!stored(c)) { std::cerr << c.name() << " is the mirror of a stored material" << std::endl; return false; }
-        if (g_metric != Metric::dtm) { std::cerr << "pkverify: dtm only" << std::endl; return false; }
+        if (g_metric != Metric::dtm) { std::cerr << "tbver: dtm only" << std::endl; return false; }
         auto const t0 = std::chrono::steady_clock::now();
-        std::string const vdir = dir + "/verified";
         MatIndex const& mi = mat_index(c);
         mat_index(mirror_of(c));
         std::uint64_t const size = mi.size;
         bool const one = one_sided(c);
-        // the packaged file: wdl of both sides, the depth of one
+        // the probe file: wdl of both sides, the depth of one
         sl::Package K;
         std::string why;
-        if (!sl::open_package(pack_path(dir, c), K, &why)) { std::cerr << why << std::endl; return false; }
+        if (!sl::open_package(probe_path(dir, c), K, &why)) { std::cerr << why << std::endl; return false; }
         std::array<std::vector<std::uint8_t>, 2> wdl;
         std::vector<std::uint8_t> dep;
         int sd = -1;
@@ -4430,9 +4390,9 @@ bool pk_verify(std::string const& dir, Material c, ExecutionPolicy const& policy
                 if (e.kind == 0) wdl[e.side] = std::move(v);
                 else { dep = std::move(v); sd = int(e.side); }
         }
-        if (wdl[0].empty() || wdl[1].empty() || sd < 0) { std::cerr << c.name() << ": the packaged file lacks a sub-table" << std::endl; return false; }
+        if (wdl[0].empty() || wdl[1].empty() || sd < 0) { std::cerr << c.name() << ": the probe file lacks a sub-table" << std::endl; return false; }
         for (std::uint8_t x : dep) if (x >= 255) { std::cerr << c.name() << ": a depth beyond 254 moves" << std::endl; return false; }
-        if (char const* f = std::getenv("EGDB_PKVERIFY_FAULT")) {          // a test of the check: one stored depth one move longer
+        if (char const* f = std::getenv("EGDB_TBVER_FAULT")) {          // a test of the check: one stored depth one move longer
                 for (std::uint64_t k = 0; k < size; ++k) {              // the first slot from the given one whose depth is stored
                         std::uint64_t const i = (std::stoull(f) + k) % size;
                         Pos p;
@@ -4440,18 +4400,16 @@ bool pk_verify(std::string const& dir, Material c, ExecutionPolicy const& policy
                         auto const ml = moves(p);
                         if ((!ml.empty() && is_capture(*ml.begin())) || pending_capture(ml) || wdl[std::size_t(sd)][i] == WDL_DRAW) continue;
                         ++dep[i];
-                        std::cerr << "pkverify: EGDB_PKVERIFY_FAULT: the stored depth of slot " << i << " of side " << sd << " changed" << std::endl;
+                        std::cerr << "tbver: EGDB_TBVER_FAULT: the stored depth of slot " << i << " of side " << sd << " changed" << std::endl;
                         break;
                 }
         }
-        // the build machinery, pointed at the verified tables: the other materials through open_input, this one through a sink
-        g_dir = vdir;
-        std::filesystem::create_directories(vdir + "/" + metric_name() + "/" + c.tree());
-        std::filesystem::create_directories(vdir + "/wdl/" + c.tree());
+        // the build machinery, pointed at the tmp files: the other materials through open_input, this one through a sink
+        g_dir = dir;
         g_current = c;
         open_successors(c);
         g_frozen = true;
-        ByteSink sink(vdir, c, mi);
+        ByteSink sink(dir, c, mi);
         g_sink = &sink;
         // what kind of value each cell gets (the cells of side 0 only for a one-sided material): 0 not yet
         enum : std::uint8_t { UNSET, STORED, DRAW, CAPTURE, PENDING, REST };
@@ -4463,7 +4421,7 @@ bool pk_verify(std::string const& dir, Material c, ExecutionPolicy const& policy
                 for (int s : { 0, 1 })
                         for_blocks(policy, size, [&](std::uint64_t a, std::uint64_t b) { for (std::uint64_t i = a; i < b; ++i) { Pos p; mi.pos(i, s, p); f(s, i, p); } });
         };
-        // the stored values and the captures: they read only the packaged file and other materials
+        // the stored values and the captures: they read only the probe file and other materials
         pass([&](int s, std::uint64_t i, Pos const& p) {
                 auto const ml = moves(p);
                 if (!ml.empty() && is_capture(*ml.begin())) { put(p, value_from_successors(p), CAPTURE); ++n_kind[CAPTURE]; return; }
@@ -4491,25 +4449,33 @@ bool pk_verify(std::string const& dir, Material c, ExecutionPolicy const& policy
                 auto const ml = moves(p);
                 bool const wdl_stored = ml.empty() || !(is_capture(*ml.begin()) || pending_capture(ml));
                 bool const w_bad = wdl_stored && wdl_of(v) != wdl[std::size_t(s)][i];
-                if (v != sv && bad_s++ < 3) std::cerr << "S " << fen_of(p) << " packaged " << show_value(v) << " from its moves " << show_value(sv) << std::endl;
-                if (w_bad && bad_w++ < 3) std::cerr << "W " << fen_of(p) << " packaged wdl " << int(wdl[std::size_t(s)][i]) << " value " << show_value(v) << std::endl;
+                if (v != sv && bad_s++ < 3) std::cerr << "S " << fen_of(p) << " probe file " << show_value(v) << " from its moves " << show_value(sv) << std::endl;
+                if (w_bad && bad_w++ < 3) std::cerr << "W " << fen_of(p) << " probe file wdl " << int(wdl[std::size_t(s)][i]) << " value " << show_value(v) << std::endl;
                 ++checked;
         });
         g_frozen = false;
-        bool const ok = bad_s == 0 && bad_w == 0 && !sink.beyond();
-        std::cout << "pkverify " << c.name() << " dtm: " << checked.load() << " positions checked against their moves (stored " << n_kind[STORED].load() << ", draws "
+        // the rebuilt table against the material's tmp file, position by position (the depth index, as the file holds it)
+        std::atomic<std::uint64_t> bad_b{ 0 };
+        for (int s = 0; s < sides(c); ++s) {
+                std::vector<std::uint16_t> const b = load_side_depths(dir, c, s);
+                for_blocks(policy, size, [&](std::uint64_t lo, std::uint64_t hi) {
+                        std::uint64_t e = 0;
+                        for (std::uint64_t i = lo; i < hi; ++i) e += b[i] != std::uint16_t(to_depth(Metric::dtm, sink.at(s, i)));
+                        bad_b += e;
+                });
+        }
+        bool const ok = bad_s == 0 && bad_w == 0 && bad_b == 0 && !sink.beyond();
+        std::cout << "tbver " << c.name() << " dtm: " << checked.load() << " positions checked against their moves (stored " << n_kind[STORED].load() << ", draws "
                   << n_kind[DRAW].load() << ", captures " << n_kind[CAPTURE].load() << ", pending " << n_kind[PENDING].load() << ", from the depth side "
-                  << n_kind[REST].load() << "), " << bad_s.load() << " differ from their moves, " << bad_w.load() << " from the stored wdl, "
+                  << n_kind[REST].load() << "), " << bad_s.load() << " differ from their moves, " << bad_w.load() << " from the stored wdl, " << bad_b.load() << " from the tmp file, "
                   << seconds_since(t0) << " s" << (ok ? ", ok" : ", DIFFERENCES") << std::endl;
-        if (!ok) { g_sink = nullptr; return false; }
-        sink.finish(policy);                                    // the verified table, for the materials that lead into this one
-        g_sink = nullptr;
-        return true;
+        g_sink = nullptr;                                       // (the sink only held the values: nothing is written)
+        return ok;
 }
 
-// dcexp <dir> n: an experiment on which positions a file may leave out (don't-cares), in the build format (dtm, one byte
+// dcexp <dir> n: an experiment on which positions a file may leave out (don't-cares), in the format of the tmp files (dtm, one byte
 // per position, both sides to move, zstd level 3 in 4 KiB blocks), for every material of the store <dir> (its build
-// files, kept). Three formats: neither (every position stored: the build files), side (the positions where the side
+// files, kept). Three formats: neither (every position stored: the tmp files), side (the positions where the side
 // to move has a capture left out), either (where either side has a capture). A left-out position is filled with the
 // value before it (runs extend). Per format:
 //   size     the compressed bytes against one byte per position (the table in RAM); written to <dir>/dcexp/<format>/
@@ -4582,7 +4548,7 @@ bool dc_experiment(std::string const& dir, int n)
                 for (Material const c : mats) {
                         MatIndex const& mi = mat_index(c);
                         g_dir = dir;
-                        std::vector<sl::Packed> packed(std::size_t(sides(c)));
+                        std::vector<sl::Packed> tables_rp(std::size_t(sides(c)));
                         for (int s = 0; s < sides(c); ++s) {
                                 std::vector<std::uint16_t> const d = load_side_depths(dir, c, s);
                                 std::vector<std::uint8_t> b(mi.size);
@@ -4604,14 +4570,14 @@ bool dc_experiment(std::string const& dir, int n)
                                         else { b[i] = std::uint8_t(g_esc + (dd - g_esc) / ZRANGE); ex.emplace_back(i, std::uint8_t((dd - g_esc) % ZRANGE)); }
                                         prev = b[i];
                                 }
-                                packed[std::size_t(s)] = pg_build(v, true, 4096, c.name());
-                                std::string const path = mat_path(out, c, BYTES + s);
+                                tables_rp[std::size_t(s)] = pg_build(v, true, 4096, c.name());
+                                std::string const path = tmp_path(out, c, BYTES + s);
                                 std::filesystem::create_directories(std::filesystem::path(path).parent_path());
                                 compress_buffer(b.data(), mi.size, path, std::execution::par, &ex, g_esc, 3);
                                 bytes += std::filesystem::file_size(zpath(path));
                         }
                         std::vector<sl::PackItem> items;
-                        for (int s = 0; s < sides(c); ++s) items.push_back({ 1, std::uint32_t(s), &packed[std::size_t(s)] });
+                        for (int s = 0; s < sides(c); ++s) items.push_back({ 1, std::uint32_t(s), &tables_rp[std::size_t(s)] });
                         std::vector<std::uint8_t> const file = sl::pack(items);
                         auto h = std::make_unique<dcx::Held>();
                         h->size = file.size();
@@ -4628,7 +4594,7 @@ bool dc_experiment(std::string const& dir, int n)
                 for (int variant = 0; variant < 2; ++variant) {
                 dcx::repair = variant == 1;
                 char const* const vname = dcx::repair ? "RePair" : "zstd 3";
-                // the verification from the format's files
+                // the check from the format's files
                 g_inputs.clear();
                 g_dir = out;
                 for (Material const m : mats)
@@ -4671,7 +4637,7 @@ bool dc_experiment(std::string const& dir, int n)
                 g_frozen = false;
                 double const t_verify = seconds_since(t1);
                 // the builds of the materials of n pieces, their inputs from the format's files; the files they write must
-                // equal the build files of <dir>
+                // equal the tmp files of <dir>
                 std::string const scratch = dir + "/dcexp/gen";
                 g_input_dir = out; g_dcx_inputs = true;
                 std::uint64_t gen_bad = 0, gen_n = 0;
@@ -4693,7 +4659,7 @@ bool dc_experiment(std::string const& dir, int n)
                 g_input_dir.clear(); g_dcx_inputs = false; g_inputs.clear();
                 std::filesystem::remove_all(scratch);
                 std::cout << name[mode] << ", " << vname << ": gen of the " << gen_n << " materials of " << n << " pieces, inputs from these files: " << t_gen << " s, "
-                          << gen_bad << " files differ from the build files" << std::endl;
+                          << gen_bad << " files differ from the tmp files" << std::endl;
                 std::cout << name[mode] << ", " << vname << ": " << (dcx::repair ? rp_bytes : bytes) << " bytes (" << 100.0 * double(dcx::repair ? rp_bytes : bytes) / double(raw) << " % of RAM), " << left << " positions left out ("
                           << 100.0 * double(left) / double(raw) << " %), written in " << t_write << " s; verify " << checked.load() << " positions in " << t_verify
                           << " s, " << searched.load() << " searches, " << gave_up.load() << " given up, " << bad.load() << " differ" << std::endl;
@@ -4714,7 +4680,7 @@ bool pg_order(std::string const& dir, int n, ExecutionPolicy const& policy)
         g_dir = dir;
         std::vector<Material> mats;
         for (Material const m : stored_materials_up_to(n))
-                if (std::filesystem::exists(zpath(probe_path(dir, m, "wdl", 0))) && std::filesystem::exists(zpath(probe_path(dir, m, "wdl", 1)))) mats.push_back(m);
+                if (std::filesystem::exists(zpath(zprobe_path(dir, m, "wdl", 0))) && std::filesystem::exists(zpath(zprobe_path(dir, m, "wdl", 1)))) mats.push_back(m);
         for (Material const m : mats) mat_index(m).size;
         std::uint32_t const maxlen = std::getenv("EGDB_PG_MAXLEN") ? std::uint32_t(std::atoll(std::getenv("EGDB_PG_MAXLEN"))) : 4096;
         static char const* const name[6] = { "M Kw Kb (now)", "M Kb Kw", "Kw M Kb", "Kw Kb M", "Kb M Kw", "Kb Kw M" };
@@ -4725,7 +4691,7 @@ bool pg_order(std::string const& dir, int n, ExecutionPolicy const& policy)
                 MatIndex const& mi = mat_index(m);
                 std::uint64_t const size = mi.size, radix[3] = { mi.men, mi.nk1, mi.nk2 };
                 for (int side : { 0, 1 }) {
-                        std::vector<std::uint16_t> const w = pg_values(probe_path(dir, m, "wdl", side), size, false);
+                        std::vector<std::uint16_t> const w = pg_values(zprobe_path(dir, m, "wdl", side), size, false);
                         std::vector<std::uint8_t> dc(size);
                         for (std::uint64_t i = 0; i < size; ++i) {
                                 Pos p;
@@ -4733,8 +4699,8 @@ bool pg_order(std::string const& dir, int n, ExecutionPolicy const& policy)
                                 auto const ml = moves(p);
                                 dc[i] = (!ml.empty() && is_capture(*ml.begin())) || pending_capture(ml);
                         }
-                        bool const has_depth = std::filesystem::exists(zpath(probe_path(dir, m, metric_name(), side)));
-                        std::vector<std::uint16_t> const d = has_depth ? pg_values(probe_path(dir, m, metric_name(), side), size, true) : std::vector<std::uint16_t>{};
+                        bool const has_depth = std::filesystem::exists(zpath(zprobe_path(dir, m, metric_name(), side)));
+                        std::vector<std::uint16_t> const d = has_depth ? pg_values(zprobe_path(dir, m, metric_name(), side), size, true) : std::vector<std::uint16_t>{};
                         for (int kind = 0; kind < (has_depth ? 2 : 1); ++kind) {
                                 std::vector<std::uint16_t> const& v = kind ? d : w;
                                 std::uint64_t sz[6], ndc = 0;
@@ -4785,7 +4751,7 @@ bool pg_order2(std::string const& dir, int n, ExecutionPolicy const& policy)
         g_dir = dir;
         std::vector<Material> mats;
         for (Material const m : stored_materials_up_to(n))
-                if (std::filesystem::exists(zpath(probe_path(dir, m, "wdl", 0))) && std::filesystem::exists(zpath(probe_path(dir, m, "wdl", 1)))) mats.push_back(m);
+                if (std::filesystem::exists(zpath(zprobe_path(dir, m, "wdl", 0))) && std::filesystem::exists(zpath(zprobe_path(dir, m, "wdl", 1)))) mats.push_back(m);
         for (Material const m : mats) mat_index(m).size;
         std::uint32_t const maxlen = std::getenv("EGDB_PG_MAXLEN") ? std::uint32_t(std::atoll(std::getenv("EGDB_PG_MAXLEN"))) : 4096;
         static char const* const dname[4] = { "Bb", "Wb", "Bm", "Wm" };
@@ -4829,7 +4795,7 @@ bool pg_order2(std::string const& dir, int n, ExecutionPolicy const& policy)
                         }
                 }
                 for (int side : { 0, 1 }) {
-                        std::vector<std::uint16_t> const w = pg_values(probe_path(dir, m, "wdl", side), size, false);
+                        std::vector<std::uint16_t> const w = pg_values(zprobe_path(dir, m, "wdl", side), size, false);
                         std::vector<std::uint8_t> dc(size);
                         for (std::uint64_t i = 0; i < size; ++i) {
                                 Pos p;
@@ -4837,8 +4803,8 @@ bool pg_order2(std::string const& dir, int n, ExecutionPolicy const& policy)
                                 auto const ml = moves(p);
                                 dc[i] = (!ml.empty() && is_capture(*ml.begin())) || pending_capture(ml);
                         }
-                        bool const has_depth = std::filesystem::exists(zpath(probe_path(dir, m, metric_name(), side)));
-                        std::vector<std::uint16_t> const d = has_depth ? pg_values(probe_path(dir, m, metric_name(), side), size, true) : std::vector<std::uint16_t>{};
+                        bool const has_depth = std::filesystem::exists(zpath(zprobe_path(dir, m, metric_name(), side)));
+                        std::vector<std::uint16_t> const d = has_depth ? pg_values(zprobe_path(dir, m, metric_name(), side), size, true) : std::vector<std::uint16_t>{};
                         for (int kind = 0; kind < (has_depth ? 2 : 1); ++kind) {
                                 std::vector<std::uint16_t> const& v = kind ? d : w;
                                 std::uint64_t sz[NO];
@@ -4882,19 +4848,19 @@ bool pg_order2(std::string const& dir, int n, ExecutionPolicy const& policy)
 // passes over the same probes: the first with an empty cache of decompressed blocks, the second with what the first
 // left in it. Reported per pass and kind (wdl: pwdl; depth: pvalue): probes per second over all threads, the mean
 // and the percentiles of one probe, and the blocks decompressed.
-// rpconvert: every probe file of the store (wdl, both sides; the depth file) as a Re-Pair file beside it (<name>.rp),
+// rpfiles: every zstd probe-format file of the store (wdl, both sides; the depth file) as a Re-Pair file beside it (<name>.rp),
 // each checked position by position against the values it was made from. The input is read frame by frame; the
 // pairing works on disk while the sequence is longer than EGDB_RP_RAM_MB megabytes (default 1024), then in memory.
 template<class ExecutionPolicy>
-bool rp_convert(std::string const& dir, int n, ExecutionPolicy const& policy)
+bool rp_files(std::string const& dir, int n, ExecutionPolicy const& policy)
 {
         g_dir = dir;
         struct Job { Material m; int side; bool depth; };
         std::vector<Job> jobs;
         for (Material const m : stored_materials_up_to(n))
                 for (int side : { 0, 1 }) {
-                        if (std::filesystem::exists(zpath(probe_path(dir, m, "wdl", side)))) jobs.push_back({ m, side, false });
-                        if (std::filesystem::exists(zpath(probe_path(dir, m, metric_name(), side)))) jobs.push_back({ m, side, true });
+                        if (std::filesystem::exists(zpath(zprobe_path(dir, m, "wdl", side)))) jobs.push_back({ m, side, false });
+                        if (std::filesystem::exists(zpath(zprobe_path(dir, m, metric_name(), side)))) jobs.push_back({ m, side, true });
                 }
         for (auto const& j : jobs) mat_index(j.m);
         std::uint64_t const ram_symbols = (std::getenv("EGDB_RP_RAM_MB") ? std::uint64_t(std::atoll(std::getenv("EGDB_RP_RAM_MB"))) : 1024) << 20;
@@ -4906,7 +4872,7 @@ bool rp_convert(std::string const& dir, int n, ExecutionPolicy const& policy)
         auto const t0 = std::chrono::steady_clock::now();
         std::for_each(policy, jobs.begin(), jobs.end(), [&](Job const& j) {
                 std::uint64_t const size = mat_index(j.m).size;                 // slots
-                std::string const path = probe_path(dir, j.m, j.depth ? metric_name() : "wdl", j.side);
+                std::string const path = zprobe_path(dir, j.m, j.depth ? metric_name() : "wdl", j.side);
                 ZFile const z = open_zfile(path, j.depth ? size : (size + 3) / 4);
                 // the file's values, front to back, a frame at a time: f(value of slot, in order)
                 auto const each_value = [&](auto&& f) {
@@ -4928,7 +4894,7 @@ bool rp_convert(std::string const& dir, int n, ExecutionPolicy const& policy)
                 if (j.depth) {
                         std::array<bool, 256> seen{};
                         each_value([&](std::uint8_t v) { seen[v] = true; });
-                        for (int v = PESC; v < 256; ++v) if (seen[std::size_t(v)]) { ++escapes; return; }      // escape codes: not converted yet
+                        for (int v = PESC; v < 256; ++v) if (seen[std::size_t(v)]) { ++escapes; return; }      // escape codes: not handled yet
                         for (int v = 0; v < 256; ++v) if (seen[std::size_t(v)]) { rank[std::size_t(v)] = int(terminals); value[terminals++] = std::uint16_t(v); }
                 } else
                         for (terminals = 0; terminals < 4; ++terminals) { rank[terminals] = int(terminals); value[terminals] = std::uint16_t(terminals); }
@@ -4993,7 +4959,7 @@ bool rp_convert(std::string const& dir, int n, ExecutionPolicy const& policy)
                         std::vector<std::uint64_t> cum; std::uint64_t tot = 0;
                         for (auto const& j : jobs) {
                                 if (int(j.depth) != depth) continue;
-                                std::string const base = probe_path(dir, j.m, j.depth ? metric_name() : "wdl", j.side);
+                                std::string const base = zprobe_path(dir, j.m, j.depth ? metric_name() : "wdl", j.side);
                                 if (!std::filesystem::exists(base + ".rpf")) continue;
                                 fs.push_back({ rpvf::open(map_file(base + ".rp", std::size_t(std::filesystem::file_size(base + ".rp")))),
                                                rpvf::open_flat(map_file(base + ".rpf", std::size_t(std::filesystem::file_size(base + ".rpf")))),
@@ -5019,7 +4985,7 @@ bool rp_convert(std::string const& dir, int n, ExecutionPolicy const& policy)
                                         if (pass == 2) std::cout << (depth ? "depth" : "wdl") << ", " << name[which] << ", random positions: " << seconds_since(a) * 1e9 / double(q.size()) << " ns (sum " << acc << ")" << std::endl;
                                 }
                 }
-        std::cout << "rpconvert: " << jobs.size() << " files, " << positions.load() << " positions, " << bad.load() << " lookups differ, " << escapes.load()
+        std::cout << "rpfiles: " << jobs.size() << " files, " << positions.load() << " positions, " << bad.load() << " lookups differ, " << escapes.load()
                   << " depth files skipped (escape codes), " << seconds_since(t0) << " s\n  wdl: zstd " << zbytes[0].load() << " bytes, Re-Pair " << rbytes[0].load()
                   << " (" << 100.0 * double(rbytes[0].load()) / double(std::max<std::uint64_t>(1, zbytes[0].load())) << " %)\n  depth: zstd " << zbytes[1].load() << " bytes, Re-Pair "
                   << rbytes[1].load() << " (" << 100.0 * double(rbytes[1].load()) / double(std::max<std::uint64_t>(1, zbytes[1].load())) << " %)\n  pairing on disk for " << on_disk.load()
@@ -5264,8 +5230,28 @@ int main(int argc, char* argv[])
         init_cc();
         g_granularity = Granularity::material;             // tbgen's default: the whole material class (dtz: by total tempo)
         std::vector<std::string> a(argv + 1, argv + argc);
+#if EGDB_TBVER
+        // tbver <dir> wp bp wm bm [seq|par|threads=N]: verify one material's probe file (Ronald's rtbver; dtm). Built from
+        // this source with -DEGDB_TBVER=1, the program offers nothing else
+        if (a.size() == 1 && a[0] == "board") {
+                std::cout << board_name() << (CHECKERS ? " checkers" : " international") << " mirror=" << mirror_name() << " men=" << start_men() << std::endl;
+                return 0;
+        }
+        if (a.size() != 5 && a.size() != 6) { std::cerr << "usage: tbver <dir> wp bp wm bm [seq|par|threads=N]" << std::endl; return 2; }
+        {
+                int const wp = std::stoi(a[1]), bp = std::stoi(a[2]), wm = std::stoi(a[3]), bm = std::stoi(a[4]);
+                if (wm < 0 || bm < 0 || wm > wp || bm > bp) { std::cerr << "not a material: wp bp wm bm" << std::endl; return 2; }
+                Material const c{ wm, wp - wm, bm, bp - bm };
+                g_metric = Metric::dtm;
+                bool const par = a.size() == 6 && (a[5] == "par" || a[5].starts_with("threads="));
+                std::optional<oneapi::tbb::global_control> limit;
+                if (a.size() == 6 && a[5].starts_with("threads=")) { g_threads = std::max(1, std::stoi(a[5].substr(8))); limit.emplace(oneapi::tbb::global_control::max_allowed_parallelism, g_threads); }
+                bool const ok = par ? tbver_material(a[0], c, std::execution::par) : tbver_material(a[0], c, std::execution::seq);
+                return ok ? 0 : 1;
+        }
+#endif
         // the target wdl: the engine's unordered mode on dtz's groups (WDL does not depend on the slicing), wdl files only
-        if (a.size() >= 7 && (a[0] == "build" || a[0] == "verify") && a[6] == "wdl") {
+        if (a.size() >= 7 && (a[0] == "build" || a[0] == "selfcheck") && a[6] == "wdl") {
                 a[6] = "dtz";
                 g_eng.ordered = false; g_wdl = 1; g_wdl_only = true;
         }
@@ -5339,7 +5325,7 @@ int main(int argc, char* argv[])
                 bool const ok = par ? build_material(a[1], mat_at(2), std::execution::par) : build_material(a[1], mat_at(2), std::execution::seq);
                 return ok ? 0 : 1;
         }
-        if ((a.size() == 7 || a.size() == 8) && a[0] == "verify" && parse_metric(a[6])) {     // verify <dir> wp bp wm bm <metric> [seq|par|threads=N]
+        if ((a.size() == 7 || a.size() == 8) && a[0] == "selfcheck" && parse_metric(a[6])) {     // selfcheck <dir> wp bp wm bm <metric> [seq|par|threads=N]
                 Material const c = mat_at(2);
                 std::optional<oneapi::tbb::global_control> limit;
                 if (a.size() == 8 && a[7] == "par") g_threads = int(std::thread::hardware_concurrency());
@@ -5351,29 +5337,18 @@ int main(int argc, char* argv[])
                 return check_all(a[1], parse_pieces(a[2]), a.size() == 5 ? std::stoi(a[4]) : 4) ? 0 : 1;
         if (a.size() == 5 && a[0] == "cmp86" && parse_metric(a[4])) return compare_thompson86(a[1], a[2], parse_pieces(a[3])) ? 0 : 1;
         if (a.size() == 3 && a[0] == "order") return check_order(a[1], parse_pieces(a[2])) ? 0 : 1;
-        if (a.size() == 3 && a[0] == "rpconvert") return rp_convert(a[1], parse_pieces(a[2]), std::execution::par) ? 0 : 1;
-        if (a.size() == 3 && a[0] == "pgconvert") return pg_convert(a[1], parse_pieces(a[2]), std::execution::par) ? 0 : 1;
+        if (a.size() == 3 && a[0] == "rpfiles") return rp_files(a[1], parse_pieces(a[2]), std::execution::par) ? 0 : 1;
+        if (a.size() == 3 && a[0] == "pgfiles") return pg_files(a[1], parse_pieces(a[2]), std::execution::par) ? 0 : 1;
         if (a.size() == 3 && a[0] == "pgorder") return pg_order(a[1], parse_pieces(a[2]), std::execution::par) ? 0 : 1;
         if (a.size() == 3 && a[0] == "pgorder2") return pg_order2(a[1], parse_pieces(a[2]), std::execution::par) ? 0 : 1;
         if (a.size() == 3 && a[0] == "dcexp") return dc_experiment(a[1], parse_pieces(a[2])) ? 0 : 1;
-        if (a.size() == 3 && a[0] == "pgpack") return pg_pack(a[1], parse_pieces(a[2]), std::execution::par) ? 0 : 1;
-        if ((a.size() == 6 || a.size() == 7) && (a[0] == "pack" || a[0] == "pkverify")) {        // <dir> wp bp wm bm [seq|par]
-                int const wp = std::stoi(a[2]), bp = std::stoi(a[3]), wm = std::stoi(a[4]), bm = std::stoi(a[5]);
-                Material const c{ wm, wp - wm, bm, bp - bm };
-                g_metric = Metric::dtm;
-                bool const par = a.size() == 7 && (a[6] == "par" || a[6].starts_with("threads="));
-                std::optional<oneapi::tbb::global_control> limit;      // threads=N, as the Snakefile passes it
-                if (a.size() == 7 && a[6].starts_with("threads=")) { g_threads = std::max(1, std::stoi(a[6].substr(8))); limit.emplace(oneapi::tbb::global_control::max_allowed_parallelism, g_threads); }
-                bool const ok = a[0] == "pack" ? (par ? pack_material(a[1], c, std::execution::par) : pack_material(a[1], c, std::execution::seq))
-                                               : (par ? pk_verify(a[1], c, std::execution::par) : pk_verify(a[1], c, std::execution::seq));
-                return ok ? 0 : 1;
-        }
         // probebench <dir> n <metric> [threads] [probes per thread] [uniform|walk]
         if (a.size() >= 4 && a.size() <= 7 && a[0] == "probebench" && parse_metric(a[3]))
                 return probe_bench(a[1], parse_pieces(a[2]), a.size() > 4 ? std::stoi(a[4]) : 1, a.size() > 5 ? std::stoull(a[5]) : 1000000,
                                    a.size() > 6 && a[6] == "walk") ? 0 : 1;
         if (a.size() >= 3 && a[0] == "probe" && parse_metric(a[2])) return probe_positions(a[1], std::vector<std::string>(a.begin() + 3, a.end())) ? 0 : 1;
-        if (a.size() >= 7 && a.size() <= 9 && a[0] == "convert" && parse_metric(a[6])) {
+        // zprobe <dir> wp bp wm bm <metric> [seq|par] [verify=N] (development): the earlier zstd files of the probe format
+        if (a.size() >= 7 && a.size() <= 9 && a[0] == "zprobe" && parse_metric(a[6])) {
                 bool par = false;
                 int stride = 16;
                 for (std::size_t i = 7; i < a.size(); ++i) {
@@ -5381,10 +5356,10 @@ int main(int argc, char* argv[])
                         else if (a[i].starts_with("verify=")) stride = std::max(1, std::stoi(a[i].substr(7)));
                         else { std::cerr << "unknown option " << a[i] << std::endl; return 2; }
                 }
-                bool const ok = par ? convert_material(a[1], mat_at(2), stride, std::execution::par) : convert_material(a[1], mat_at(2), stride, std::execution::seq);
+                bool const ok = par ? zprobe_material(a[1], mat_at(2), stride, std::execution::par) : zprobe_material(a[1], mat_at(2), stride, std::execution::seq);
                 return ok ? 0 : 1;
         }
         std::cerr << "usage: " << (CHECKERS ? "ctbgen" : "itbgen") << " build <dir> wp bp wm bm wdl|dtz|dtc|dtm [seq|par] [bits=8|4|3|2] [primary=depth|wdl] [frontier|scan|cell8|rtb|wdl3|wdl2|wdlz] [auto|groups|bytes|array] [compressed|raw] [stats] [material|tempi|configuration] [mem=MB] | bench n [samples] | plan n dtm|dtc|dtz [granularity] | checkall <dir> n dtm|dtc|dtz [threads]"
-                     " | cmp86 <dir> <dir_thompson86> n dtm|dtc|dtz | order <dir> n | probe <dir> dtm|dtc|dtz [FEN...] | convert <dir> wp bp wm bm dtm|dtc|dtz [seq|par] [verify=N]" << std::endl;
+                     " | cmp86 <dir> <dir_thompson86> n dtm|dtc|dtz | order <dir> n | probe <dir> dtm|dtc|dtz [FEN...] | zprobe <dir> wp bp wm bm dtm|dtc|dtz [seq|par] [verify=N]" << std::endl;
         return 2;
 }

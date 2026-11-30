@@ -11,7 +11,7 @@ Every build is a calibration run, as a profile-guided build: each material's log
 material, pieces, positions, groups, levels, frontier positions summed over the rounds, seconds in pass 0, in the
 rounds, in writing, in all). A small build (fewer pieces) measures what the rules, the engine and the machine cost per
 position and how the levels grow; src/egdb_layout.py --calibration extrapolates from it to the build to plan.
-The conversions into the probe format (tbgen, probe=1) come as rows of the metric "convert": their positions are the
+The conversions into the probe format (logs of `tbgen zprobe`, a development command) come as rows of the metric "convert": their positions are the
 material's slots (positions per side to move), their seconds the writing (in the write column) and the check through
 the prober (in the rounds column), the whole in the total.
 
@@ -38,9 +38,9 @@ def main():
                     for line in fh:
                         if line.startswith('stats\t'):
                             rows.append(line.rstrip('\n').split('\t')[1:])
-                        elif line.startswith('convert '):        # convert <material> <metric>: ... (<slots> slots; ...) ..., <s> s
+                        elif line.startswith('zprobe '):         # zprobe <material> <metric>: ... (<slots> slots; ...) ..., <s> s
                             # the writing (don't-cares, compression), then the check through the prober
-                            m = re.match(r'convert (\S+) \S+: .*\((\d+) slots;.*\), ([\d.e+-]+) s; checked .* ([\d.e+-]+) s\s*$', line)
+                            m = re.match(r'zprobe (\S+) \S+: .*\((\d+) slots;.*\), ([\d.e+-]+) s; checked .* ([\d.e+-]+) s\s*$', line)
                             if m:
                                 n = sum(map(int, m.group(1).split('-')[:2]))
                                 w, c = float(m.group(3)), float(m.group(4))

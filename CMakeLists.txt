@@ -95,6 +95,12 @@ egdb_board(thompson86 thompson86/thompson86.cpp 6 6 0)
 # checkers (the first letter names the rules, as the r of rtbgen names regular chess)
 egdb_board(itbgen tbgen/tbgen.cpp 6 6 0)
 egdb_board(ctbgen tbgen/tbgen.cpp 6 6 1)
+# their verifiers, as rtbver beside rtbgen: the same source with -DEGDB_TBVER=1, every position of a probe file against
+# its moves
+egdb_board(itbver tbgen/tbgen.cpp 6 6 0)
+target_compile_definitions(itbver PRIVATE EGDB_TBVER=1)
+egdb_board(ctbver tbgen/tbgen.cpp 6 6 1)
+target_compile_definitions(ctbver PRIVATE EGDB_TBVER=1)
 
 # the same programs on the full boards: English checkers on 8x8 and international draughts on 10x10 (egdb_* for its
 # perft and the slice solver that tbgen's checkall compares with)

@@ -4518,6 +4518,11 @@ bool pk_verify(std::string const& dir, Material c, ExecutionPolicy const& policy
 //            one is counted as given up), the material's own values from memory; must equal the stored value
 namespace dcx {
 int mode = 0;                                                   // 0 neither, 1 side, 2 either
+// the RePair variant: the same values (the depth index, left-out positions filled) as one RePair sub-table per side,
+// Huffman codes on the pages, held in memory; lookups through the table instead of the zstd files
+bool repair = false;
+struct Held { std::uint8_t* base = nullptr; std::size_t size = 0; sl::Package K; ~Held() { std::free(base); } };
+std::map<Material, std::unique_ptr<Held>> held;
 bool left_out(Pos const& p)
 {
         if (mode == 0) return false;
@@ -4552,7 +4557,9 @@ std::uint16_t lookup(Pos const& p0)                             // the value fro
         if (left_out(p0)) return search(p0);
         Pos const p = build_pos(p0);
         Material const m = material_of(p);
-        return from_depth(Metric::dtm, input_depth(m, BYTES + p.stm, mat_index(m).index(p)), 0);
+        std::uint64_t const i = mat_index(m).index(p);
+        if (repair) { sl::Table const& T = held.at(m)->K.tables[std::size_t(p.stm)]; return from_depth(Metric::dtm, T.fn(T, i), 0); }
+        return from_depth(Metric::dtm, input_depth(m, BYTES + p.stm, i), 0);
 }
 }       // namespace dcx
 
@@ -4570,10 +4577,12 @@ bool dc_experiment(std::string const& dir, int n)
                 std::string const out = dir + "/dcexp/" + name[mode];
                 // the files of the format
                 auto const t0 = std::chrono::steady_clock::now();
-                std::uint64_t bytes = 0, left = 0;
+                std::uint64_t bytes = 0, left = 0, rp_bytes = 0;
+                dcx::held.clear();
                 for (Material const c : mats) {
                         MatIndex const& mi = mat_index(c);
                         g_dir = dir;
+                        std::vector<sl::Packed> packed(std::size_t(sides(c)));
                         for (int s = 0; s < sides(c); ++s) {
                                 std::vector<std::uint16_t> const d = load_side_depths(dir, c, s);
                                 std::vector<std::uint8_t> b(mi.size);
@@ -4585,20 +4594,40 @@ bool dc_experiment(std::string const& dir, int n)
                                 });
                                 Extras ex;
                                 std::uint8_t prev = 0;
+                                std::vector<std::uint16_t> v(mi.size);          // for RePair: the depth index, filled alike
+                                std::uint16_t pv = 0;
                                 for (std::uint64_t i = 0; i < mi.size; ++i) {
-                                        if (lo[i]) { b[i] = prev; ++left; continue; }
+                                        if (lo[i]) { b[i] = prev; v[i] = pv; ++left; continue; }
                                         int const dd = d[i];
+                                        v[i] = pv = std::uint16_t(dd);
                                         if (dd < g_esc) b[i] = std::uint8_t(dd);
                                         else { b[i] = std::uint8_t(g_esc + (dd - g_esc) / ZRANGE); ex.emplace_back(i, std::uint8_t((dd - g_esc) % ZRANGE)); }
                                         prev = b[i];
                                 }
+                                packed[std::size_t(s)] = pg_build(v, true, 4096, c.name());
                                 std::string const path = mat_path(out, c, BYTES + s);
                                 std::filesystem::create_directories(std::filesystem::path(path).parent_path());
                                 compress_buffer(b.data(), mi.size, path, std::execution::par, &ex, g_esc, 3);
                                 bytes += std::filesystem::file_size(zpath(path));
                         }
+                        std::vector<sl::PackItem> items;
+                        for (int s = 0; s < sides(c); ++s) items.push_back({ 1, std::uint32_t(s), &packed[std::size_t(s)] });
+                        std::vector<std::uint8_t> const file = sl::pack(items);
+                        auto h = std::make_unique<dcx::Held>();
+                        h->size = file.size();
+                        h->base = static_cast<std::uint8_t*>(std::aligned_alloc(4096, xstd::align_up(file.size() + 4096, std::size_t(4096))));
+                        std::memset(h->base, 0, xstd::align_up(file.size() + 4096, std::size_t(4096)));
+                        std::memcpy(h->base, file.data(), file.size());
+                        std::string why;
+                        if (!sl::open_package(h->base, h->size, h->K, c.name(), &why)) { std::cerr << "dcexp: " << why << std::endl; return false; }
+                        for (sl::Table& t : h->K.tables) { t.len = t.g.len.data(); t.left = t.g.left.data(); t.right = t.g.right.data(); t.val = t.g.val.data(); t.val12 = t.g.val12.data(); }
+                        rp_bytes += h->size;
+                        dcx::held[c] = std::move(h);
                 }
                 double const t_write = seconds_since(t0);
+                for (int variant = 0; variant < 2; ++variant) {
+                dcx::repair = variant == 1;
+                char const* const vname = dcx::repair ? "RePair" : "zstd 3";
                 // the verification from the format's files
                 g_inputs.clear();
                 g_dir = out;
@@ -4663,11 +4692,13 @@ bool dc_experiment(std::string const& dir, int n)
                 double const t_gen = seconds_since(t2);
                 g_input_dir.clear(); g_dcx_inputs = false; g_inputs.clear();
                 std::filesystem::remove_all(scratch);
-                std::cout << name[mode] << ": gen of the " << gen_n << " materials of " << n << " pieces, inputs from these files: " << t_gen << " s, "
+                std::cout << name[mode] << ", " << vname << ": gen of the " << gen_n << " materials of " << n << " pieces, inputs from these files: " << t_gen << " s, "
                           << gen_bad << " files differ from the build files" << std::endl;
-                std::cout << name[mode] << ": " << bytes << " bytes (" << 100.0 * double(bytes) / double(raw) << " % of RAM), " << left << " positions left out ("
+                std::cout << name[mode] << ", " << vname << ": " << (dcx::repair ? rp_bytes : bytes) << " bytes (" << 100.0 * double(dcx::repair ? rp_bytes : bytes) / double(raw) << " % of RAM), " << left << " positions left out ("
                           << 100.0 * double(left) / double(raw) << " %), written in " << t_write << " s; verify " << checked.load() << " positions in " << t_verify
                           << " s, " << searched.load() << " searches, " << gave_up.load() << " given up, " << bad.load() << " differ" << std::endl;
+                }
+                dcx::held.clear();
         }
         return true;
 }

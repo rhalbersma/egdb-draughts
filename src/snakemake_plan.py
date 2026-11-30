@@ -94,8 +94,8 @@ def check_budget(plan, budget, config):
     """raise if any material needs more than the budget at its lowest rung (rung 1), unless config mem_check=0"""
     over = sorted((min(p['rung0'], p['rung1']), m) for m, p in plan.items() if min(p['rung0'], p['rung1']) > budget)
     if over and str(config.get('mem_check', '1')) != '0':
-        worst = ', '.join(f'{m} ({mb} MB)' for mb, m in reversed(over[-5:]))
-        raise ValueError(f'{len(over)} materials need more than the memory budget of {budget} MB even at rung 1: '
+        worst = ', '.join(f'{m} ({mb:,} MB)' for mb, m in reversed(over[-5:]))
+        raise ValueError(f'{len(over)} materials need more than the memory budget of {budget:,} MB even at rung 1: '
                          f'{worst}. Give more memory (--resources mem_mb, or MEM_MB in the CMake configure step), '
                          f'a finer granularity, or config mem_check=0 to run over the budget anyway.')
 
@@ -106,6 +106,6 @@ def report(plan, budget, claim):
     lower = sum(p['rung0'] > budget >= p['rung1'] for p in plan.values())
     over = sum(min(p['rung0'], p['rung1']) > budget for p in plan.values())
     big = max(plan, key=lambda m: plan[m]['rung0'])
-    return (f'plan: {len(plan)} materials, budget {budget} MB: {fit} at rung 0, {lower} at rung 1, {over} over the budget '
-            f'even at rung 1; largest {big} (rung 0 {plan[big]["rung0"]} MB, rung 1 {plan[big]["rung1"]} MB, claim '
-            f'{claim(plan[big])} MB)')
+    return (f'plan: {len(plan)} materials, budget {budget:,} MB: {fit} at rung 0, {lower} at rung 1, {over} over the budget '
+            f'even at rung 1; largest {big} (rung 0 {plan[big]["rung0"]:,} MB, rung 1 {plan[big]["rung1"]:,} MB, claim '
+            f'{claim(plan[big]):,} MB)')

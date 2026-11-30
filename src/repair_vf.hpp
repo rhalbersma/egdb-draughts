@@ -649,39 +649,66 @@ inline std::vector<std::uint8_t> write_wide(std::vector<std::uint16_t> const& se
         return out;
 }
 
-// seq: the terminals (0 .. terminals - 1), in memory. Pairing in passes: the most frequent pair, or a batch of
-// frequent pairs with no symbol in common
-inline std::vector<std::uint8_t> compress_wide(std::vector<std::uint16_t> seq, std::uint64_t positions, unsigned terminals, std::array<std::uint16_t, 256> const& value,
-                                               std::uint32_t maxlen = MAXLEN, std::uint32_t min_count = 8, unsigned max_symbols = 4096,
-                                               std::vector<std::uint16_t>* final_seq = nullptr)
-{
-        constexpr std::uint32_t W = 4096;
-        std::vector<std::uint16_t> left(terminals), right(terminals);
-        std::vector<std::uint32_t> length(terminals, 1);
-        std::vector<std::uint8_t> uniform(terminals);
-        for (unsigned t = 0; t < terminals; ++t) { left[t] = right[t] = std::uint16_t(t); uniform[t] = std::uint8_t(t); }
-        std::vector<std::uint32_t> count(std::size_t(W) * W, 0), touched;
-        std::vector<std::uint16_t> repl(std::size_t(W) * W / 1, 0);       // pair -> new symbol (0: none)
-        for (int pass = 0; left.size() < max_symbols; ++pass) {
-                touched.clear();
-                bool skip = false;
-                for (std::size_t i = 0; i + 1 < seq.size(); ++i) {
-                        if (skip) { skip = false; if (seq[i] == seq[i + 1] && seq[i - 1] == seq[i]) continue; }
-                        std::uint32_t const key = std::uint32_t(seq[i]) * W + seq[i + 1];
-                        if (count[key]++ == 0) touched.push_back(key);
-                        skip = seq[i] == seq[i + 1];
+// The 12-bit grammar: pairing in passes, the most frequent pair, later a batch of frequent pairs with no symbol in
+// common (at most 4,095 symbols of at most `maxlen` positions). A pass counts the pairs of the sequence, chooses its
+// batch and replaces the pairs. The sequence is in memory, or on disk while it is longer than `ram_symbols`: then a
+// pass is one sequential read and one sequential write of a temporary file of 16-bit symbols, rewritten in place (a
+// pass never lengthens the sequence). A pass on disk does what a pass in memory does, so the grammar and the final
+// sequence do not depend on where the sequence was. In memory: the pair counts and replacements (96 MB) and the
+// sequence once it fits.
+struct WideStats { int disk_passes = 0; std::uint64_t disk_bytes = 0, symbols_at_switch = 0; };
+
+struct WidePairing {
+        static constexpr std::uint32_t W = 4096;
+        std::uint32_t maxlen, min_count;
+        unsigned max_symbols;
+        std::vector<std::uint16_t> left, right;
+        std::vector<std::uint32_t> length;
+        std::vector<std::uint8_t> uniform;
+        std::vector<std::uint32_t> count = std::vector<std::uint32_t>(std::size_t(W) * W, 0), touched;
+        std::vector<std::uint16_t> repl = std::vector<std::uint16_t>(std::size_t(W) * W, 0);    // pair -> new symbol (0: none)
+        std::vector<bool> is_left = std::vector<bool>(W, false);
+        std::vector<std::uint32_t> chosen;
+        int pass = 0;
+
+        WidePairing(unsigned terminals, std::uint32_t ml, std::uint32_t mc, unsigned ms) : maxlen(ml), min_count(mc), max_symbols(ms),
+                left(terminals), right(terminals), length(terminals, 1), uniform(terminals)
+        {
+                for (unsigned t = 0; t < terminals; ++t) { left[t] = right[t] = std::uint16_t(t); uniform[t] = std::uint8_t(t); }
+        }
+        bool full() const { return left.size() >= max_symbols; }
+        // counting, a symbol at a time (aaa holds one pair aa, not two)
+        int prev = -1, prev2 = -1;
+        bool skip = false;
+        void count_start() { touched.clear(); prev = prev2 = -1; skip = false; }
+        void count_put(std::uint16_t x)
+        {
+                if (prev >= 0) {
+                        bool counted = true;
+                        if (skip) { skip = false; if (prev == x && prev2 == prev) counted = false; }
+                        if (counted) {
+                                std::uint32_t const key = std::uint32_t(prev) * W + x;
+                                if (count[key]++ == 0) touched.push_back(key);
+                                skip = prev == x;
+                        }
                 }
+                prev2 = prev; prev = x;
+        }
+        // the batch from the counts (and the counts back to zero); false: nothing left to pair
+        bool choose()
+        {
                 std::vector<std::pair<std::uint32_t, std::uint32_t>> cand;
                 for (std::uint32_t key : touched) {
                         if (count[key] >= min_count && length[key / W] + length[key % W] <= maxlen) cand.push_back({ count[key], key });
                         count[key] = 0;
                 }
-                if (cand.empty()) break;
+                if (cand.empty()) return false;
                 std::size_t const nsym = left.size();
                 std::size_t const batch = std::min<std::size_t>({ cand.size(), max_symbols - nsym, pass < 16 ? std::size_t(1) : std::max<std::size_t>(1, nsym / 16) });
                 std::partial_sort(cand.begin(), cand.begin() + std::ptrdiff_t(std::min(cand.size(), 4 * batch)), cand.end(), std::greater<>());
-                std::vector<bool> used(W, false), is_left(W, false);
-                std::vector<std::uint32_t> chosen;
+                std::vector<bool> used(W, false);
+                std::fill(is_left.begin(), is_left.end(), false);
+                chosen.clear();
                 for (std::size_t k = 0; k < std::min(cand.size(), 4 * batch) && chosen.size() < batch; ++k) {
                         std::uint32_t const key = cand[k].second, a = key / W, c = key % W;
                         if (2 * cand[k].first < cand[0].first || used[a] || used[c]) continue;        // near the best only, no symbol twice
@@ -691,18 +718,108 @@ inline std::vector<std::uint8_t> compress_wide(std::vector<std::uint16_t> seq, s
                         left.push_back(std::uint16_t(a)); right.push_back(std::uint16_t(c)); length.push_back(length[a] + length[c]);
                         uniform.push_back(uniform[a] == uniform[c] ? uniform[a] : MIXED);
                 }
+                return true;
+        }
+        void done_pass() { for (std::uint32_t key : chosen) repl[key] = 0; ++pass; }
+        std::uint16_t replacement(std::uint16_t a, std::uint16_t c) const { return is_left[a] ? repl[std::size_t(a) * W + c] : std::uint16_t(0); }
+
+        // a pass over a sequence in memory
+        bool pass_in_memory(std::vector<std::uint16_t>& seq)
+        {
+                count_start();
+                for (std::uint16_t x : seq) count_put(x);
+                if (!choose()) return false;
                 std::size_t o = 0;
                 for (std::size_t i = 0; i < seq.size(); ++i) {
-                        if (i + 1 < seq.size() && is_left[seq[i]]) {
-                                std::uint16_t const r = repl[std::size_t(seq[i]) * W + seq[i + 1]];
+                        if (i + 1 < seq.size()) {
+                                std::uint16_t const r = replacement(seq[i], seq[i + 1]);
                                 if (r != 0) { seq[o++] = r; ++i; continue; }
                         }
                         seq[o++] = seq[i];
                 }
                 seq.resize(o);
-                for (std::uint32_t key : chosen) repl[key] = 0;
+                done_pass();
+                return true;
         }
-        std::vector<std::uint8_t> out = write_wide(seq, positions, terminals, value, left, right, length, uniform);
+};
+
+using Feed16 = std::function<void(std::uint16_t const*, std::size_t)>;
+using Source16 = std::function<void(Feed16 const&)>;    // feeds the terminals front to back in chunks; may be called again
+
+// the grammar of the terminals the source feeds, and its final sequence
+inline std::vector<std::uint8_t> compress_wide_source(Source16 const& source, std::uint64_t positions, unsigned terminals, std::array<std::uint16_t, 256> const& value,
+                                                      std::uint64_t ram_symbols, std::string const& tmp, std::uint32_t maxlen = MAXLEN, std::uint32_t min_count = 8,
+                                                      unsigned max_symbols = 4096, std::vector<std::uint16_t>* final_seq = nullptr, WideStats* stats = nullptr)
+{
+        WidePairing P(terminals, maxlen, min_count, max_symbols);
+        WideStats st;
+        int fd = -1;
+        std::uint64_t flen = 0;                                 // symbols in the file
+        auto const read_current = [&](Feed16 const& feed) {
+                if (fd < 0) { source(feed); return; }
+                std::vector<std::uint16_t> buf(1 << 19);
+                for (std::uint64_t r = 0; r < flen;) {
+                        std::size_t const want = std::size_t(std::min<std::uint64_t>(buf.size(), flen - r));
+                        ssize_t const n = ::pread(fd, buf.data(), 2 * want, off_t(2 * r));
+                        if (n != ssize_t(2 * want)) { std::perror("repair: read"); std::exit(1); }
+                        r += want;
+                        feed(buf.data(), want);
+                }
+        };
+        std::uint64_t len = positions;                          // symbols in the current sequence
+        bool more = true;
+        while (len > ram_symbols && !P.full()) {                // a pass on disk
+                P.count_start();
+                read_current([&](std::uint16_t const* d, std::size_t n) { for (std::size_t i = 0; i < n; ++i) P.count_put(d[i]); });
+                if (!P.choose()) { more = false; break; }
+                bool const first = fd < 0;
+                int const out = first ? ::open(tmp.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0644) : fd;
+                if (out < 0) { std::perror(tmp.c_str()); std::exit(1); }
+                std::uint64_t woff = 0;                         // in symbols; everything written was read before
+                std::vector<std::uint16_t> obuf; obuf.reserve(1 << 19);
+                auto const flush = [&] {
+                        if (::pwrite(out, obuf.data(), 2 * obuf.size(), off_t(2 * woff)) != ssize_t(2 * obuf.size())) { std::perror("repair: write"); std::exit(1); }
+                        woff += obuf.size(); st.disk_bytes += 2 * obuf.size(); obuf.clear();
+                };
+                auto const emit = [&](std::uint16_t x) { obuf.push_back(x); if (obuf.size() == obuf.capacity()) flush(); };
+                int held = -1;                                  // one symbol of look-ahead across the chunks
+                read_current([&](std::uint16_t const* d, std::size_t n) {
+                        for (std::size_t i = 0; i < n; ++i) {
+                                if (held < 0) { held = d[i]; continue; }
+                                std::uint16_t const r = P.replacement(std::uint16_t(held), d[i]);
+                                if (r != 0) { emit(r); held = -1; }
+                                else { emit(std::uint16_t(held)); held = d[i]; }
+                        }
+                });
+                if (held >= 0) emit(std::uint16_t(held));
+                flush();
+                fd = out;
+                flen = len = woff;
+                if (::ftruncate(fd, off_t(2 * flen)) != 0) { std::perror("repair: truncate"); std::exit(1); }
+                P.done_pass();
+                ++st.disk_passes;
+        }
+        // in memory: the rest
+        std::vector<std::uint16_t> seq;
+        seq.reserve(len);
+        read_current([&](std::uint16_t const* d, std::size_t n) { seq.insert(seq.end(), d, d + n); });
+        if (fd >= 0) { ::close(fd); std::remove(tmp.c_str()); }
+        st.symbols_at_switch = seq.size();
+        while (more && !P.full() && P.pass_in_memory(seq)) {}
+        if (stats) *stats = st;
+        std::vector<std::uint8_t> out = write_wide(seq, positions, terminals, value, P.left, P.right, P.length, P.uniform);
+        if (final_seq) *final_seq = std::move(seq);
+        return out;
+}
+
+// seq: the terminals (0 .. terminals - 1), in memory
+inline std::vector<std::uint8_t> compress_wide(std::vector<std::uint16_t> seq, std::uint64_t positions, unsigned terminals, std::array<std::uint16_t, 256> const& value,
+                                               std::uint32_t maxlen = MAXLEN, std::uint32_t min_count = 8, unsigned max_symbols = 4096,
+                                               std::vector<std::uint16_t>* final_seq = nullptr)
+{
+        WidePairing P(terminals, maxlen, min_count, max_symbols);
+        while (!P.full() && P.pass_in_memory(seq)) {}
+        std::vector<std::uint8_t> out = write_wide(seq, positions, terminals, value, P.left, P.right, P.length, P.uniform);
         if (final_seq) *final_seq = std::move(seq);
         return out;
 }

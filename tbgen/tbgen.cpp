@@ -11,7 +11,7 @@
 // `tbgen board` prints. Below, `tbgen` stands for either program. The value of
 // a position, for the side to move:
 //   0          draw
-//   2n         win in n plies (n >= 1)
+//   2n + 2     win in n plies (n >= 1; giveaway n >= 0, 0: no move)
 //   2n + 1     loss in n plies (n >= 0; 0: no move)
 // 16 bits during the build; one byte per position and side in memory (the depth index, see to_depth; escape tokens
 // beyond, see g_esc). The metric decides which moves end the count (as in thompson86):
@@ -137,14 +137,36 @@ std::string duration(double s)
         return std::format("{} h {:02} min {:02} s", t / 3600, t / 60 % 60, t % 60);
 }
 
+// ---------------------------------------------------------------- the objective
+//
+// The same moves, another end of the game: a compile-time choice (-DEGDB_OBJECTIVE=0, 1 or 2; the targets itbgen,
+// itbgen_giveaway, itbgen_breakthrough and their tbver):
+//   0 standard     a side without moves (no pieces included) loses
+//   1 giveaway     a side without moves (no pieces included) wins: a win in 0 plies. The dtm parity turns over: a win
+//                  takes an even number of plies and a loss an odd one (WIN_PARITY)
+//   2 breakthrough the first side to promote a man wins at once; a side without moves loses. A king never stands on the
+//                  board, so only the materials of men exist, and a promotion is an exit that wins in 1
+enum class Objective { standard, giveaway, breakthrough };
+#ifndef EGDB_OBJECTIVE
+#define EGDB_OBJECTIVE 0
+#endif
+constexpr Objective OBJECTIVE = Objective(EGDB_OBJECTIVE);
+static_assert(OBJECTIVE == Objective::standard || OBJECTIVE == Objective::giveaway || OBJECTIVE == Objective::breakthrough, "EGDB_OBJECTIVE: 0, 1 or 2");
+constexpr bool BREAKTHROUGH = OBJECTIVE == Objective::breakthrough, GIVEAWAY = OBJECTIVE == Objective::giveaway;
+constexpr int WIN_PARITY = GIVEAWAY ? 0 : 1;                    // the plies of a dtm win, mod 2 (a loss: the other parity)
+char const* objective_name() { return BREAKTHROUGH ? "breakthrough" : GIVEAWAY ? "giveaway" : "standard"; }
+bool in_objective(Material m) { return !BREAKTHROUGH || (m.wk == 0 && m.bk == 0); }   // the materials the objective has
+
 // ---------------------------------------------------------------- values
 
-constexpr std::uint16_t win(int n) { return std::uint16_t(2 * n); }
+constexpr std::uint16_t win(int n) { return std::uint16_t(2 * n + 2); }   // n >= 0 (giveaway: win(0), no move)
 constexpr std::uint16_t loss(int n) { return std::uint16_t(2 * n + 1); }
 constexpr std::uint16_t win_value(int n) { return win(n); }    // where a local named win (a window) hides win()
 constexpr bool is_win(std::uint16_t v) { return v != 0 && (v & 1) == 0; }
 constexpr bool is_loss(std::uint16_t v) { return (v & 1) != 0; }
-constexpr int plies(std::uint16_t v) { return v >> 1; }
+constexpr int plies(std::uint16_t v) { return (v - 1) >> 1; }
+// the value of a position whose side to move has no move (no pieces included)
+constexpr std::uint16_t no_move_value() { return GIVEAWAY ? win(0) : loss(0); }
 
 enum : std::uint8_t { WDL_DRAW = 0, WDL_LOSS = 1, WDL_WIN = 2 };
 constexpr std::uint8_t wdl_of(std::uint16_t v) { return v == 0 ? WDL_DRAW : is_loss(v) ? WDL_LOSS : WDL_WIN; }
@@ -208,6 +230,7 @@ std::vector<Material> successors_of(Material c)
 {
         std::vector<Material> out;
         for (Material const m : successor_materials(c)) {
+                if (!in_objective(m)) continue;                                 // breakthrough: a promotion ends the game
                 Material const k = canonical(m);
                 if (k != c && std::ranges::find(out, k) == out.end()) out.push_back(k);
         }
@@ -233,7 +256,8 @@ std::uint64_t mirror_index(MatIndex const& mi, std::uint64_t i)
 
 // The stored depth index d of a value, exact plies either way (the build works in plies: 2n win, 2n + 1 loss):
 //   dtm        1 + n for a win or a loss in n plies, 0 a draw. A dtm win always takes an odd number of plies and a loss an
-//              even number, so d carries its class: a dtm build reads no wdl file (as the cells of cell8, synthesis 7.5).
+//              even number (giveaway: the other way round, WIN_PARITY), so d carries its class: a dtm build reads no wdl
+//              file (as the cells of cell8, synthesis 7.5).
 //   dtc, dtz   n for a win or a loss in n plies, 0 a draw; the sign from the wdl file of the same side to move (their wins
 //              and losses can take the same number of plies).
 // d below E is one byte; above, an escape token and an extra byte (see g_esc).
@@ -241,13 +265,13 @@ int to_depth(Metric mt, std::uint16_t v)
 {
         if (v == 0) return 0;
         if (mt != Metric::dtm) return plies(v);
-        if ((plies(v) % 2 == 1) != is_win(v)) { std::cerr << "dtm: a win in an even or a loss in an odd number of plies" << std::endl; std::exit(1); }
+        if ((plies(v) % 2 == WIN_PARITY) != is_win(v)) { std::cerr << "dtm: a win or a loss of the wrong parity of plies (the objective's)" << std::endl; std::exit(1); }
         return 1 + plies(v);
 }
 
 std::uint16_t from_depth(Metric mt, int d, std::uint8_t r)    // r: the wdl of the same position (dtc, dtz)
 {
-        if (mt == Metric::dtm) return d == 0 ? std::uint16_t(0) : (d - 1) % 2 == 1 ? win(d - 1) : loss(d - 1);
+        if (mt == Metric::dtm) return d == 0 ? std::uint16_t(0) : (d - 1) % 2 == WIN_PARITY ? win(d - 1) : loss(d - 1);
         if (r == WDL_DRAW) return 0;
         return r == WDL_WIN ? win(d) : loss(d);
 }
@@ -319,7 +343,7 @@ std::uint16_t probe_file_value(Pos const& p0, Pos const& p, Material m);        
 // the value of a position for the side to move: the material being built from its sink, a finished one from its .dtm file
 std::uint16_t probe(Pos const& p0)
 {
-        if ((p0.m[p0.stm] | p0.k[p0.stm]).empty()) return loss(0);                    // no pieces, no move
+        if ((p0.m[p0.stm] | p0.k[p0.stm]).empty()) return no_move_value();             // no pieces, no move
         Pos const p = build_pos(p0);
         Material const m = material_of(p);
         if (m == g_current) return g_sink->read(p.stm, p);
@@ -329,9 +353,16 @@ std::uint16_t probe(Pos const& p0)
 // win, draw or loss of a position for the side to move (dtm: the class is in the value)
 std::uint8_t probe_wdl(Pos const& p0) { return wdl_of(probe(p0)); }
 
+// the objective's end of the game by a move: breakthrough's promotion wins for the side making it
+bool wins_at_once(Pos const& p, Move const& mv) { return BREAKTHROUGH && is_promotion(p, mv); }
+
+// the outcome of the position a move leads to, for its side to move
+std::uint8_t next_wdl(Pos const& p, Move const& mv) { return wins_at_once(p, mv) ? std::uint8_t(WDL_LOSS) : probe_wdl(mv.next); }
+
 // the value of a move for the side making it: after a goal move only the outcome counts
 std::uint16_t move_value(Pos const& p, Move const& mv)
 {
+        if (wins_at_once(p, mv)) return win(1);
         if (goal_move(p, mv)) {
                 std::uint8_t const r = probe_wdl(mv.next);
                 return r == WDL_LOSS ? win(1) : r == WDL_WIN ? loss(1) : 0;
@@ -343,7 +374,7 @@ std::uint16_t move_value(Pos const& p, Move const& mv)
 // the value recomputed from the successors (for the checks)
 std::uint16_t value_from_successors(Pos const& p)
 {
-        std::uint16_t best = loss(0);
+        std::uint16_t best = no_move_value();
         bool first = true;
         for_each_move(pad_pos(p), [&](MoveRef const& m) {
                 std::uint16_t const x = move_value(p, to_move(p, m));
@@ -1197,15 +1228,19 @@ struct Codec {
                 WIN1 = std::uint8_t(lo); MATE = std::uint8_t(hi);
                 int const free = hi - lo + 1;
                 nwin = free / 2; nloss = free - nwin;
-                max_win = par ? 2 * nwin - 1 : nwin;
-                max_loss = par ? 2 * (nloss - 1) : nloss - 1;
+                max_win = par ? 2 * (nwin - 1) + WP : nwin;
+                max_loss = par ? 2 * (nloss - 1) + LP : nloss - 1;
         }
+        // parity: a win at the plies WIN_PARITY mod 2, a loss at the others (standard: wins odd from 1, losses even from
+        // 0; giveaway: wins even from 0, losses odd from 1); without parity a win from 1 and a loss from 0
+        static constexpr int WP = WIN_PARITY, LP = 1 - WIN_PARITY;
         bool won(std::uint8_t c) const { return c >= WIN1 && c < WIN1 + nwin; }
         bool lost(std::uint8_t c) const { return c <= MATE && c > MATE - nloss; }
-        int win_depth(std::uint8_t c) const { return parity ? 2 * (c - WIN1) + 1 : c - WIN1 + 1; }
-        int loss_depth(std::uint8_t c) const { return parity ? 2 * (MATE - c) : MATE - c; }
-        std::uint8_t win_code(int d) const { return std::uint8_t(parity ? WIN1 + (d - 1) / 2 : WIN1 + d - 1); }
-        std::uint8_t loss_code(int d) const { return std::uint8_t(parity ? MATE - d / 2 : MATE - d); }
+        int min_win() const { return parity ? WP : 1; }
+        int win_depth(std::uint8_t c) const { return parity ? 2 * (c - WIN1) + WP : c - WIN1 + 1; }
+        int loss_depth(std::uint8_t c) const { return parity ? 2 * (MATE - c) + LP : MATE - c; }
+        std::uint8_t win_code(int d) const { return std::uint8_t(parity ? WIN1 + (d - WP) / 2 : WIN1 + d - 1); }
+        std::uint8_t loss_code(int d) const { return std::uint8_t(parity ? MATE - (d - LP) / 2 : MATE - d); }
 };
 
 // The cell stores. A store owns the cells of a group; the engine reads them through views, one per side to move: a
@@ -1415,15 +1450,16 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         eng::Codec Z(Cells::bits, par, X);
         if (ord && Z.nwin < (par ? 3 : 5)) { std::cerr << "engine: " << Cells::bits << " bits are too few for this target" << std::endl; std::abort(); }
         if (char const* e = std::getenv("EGDB_RTB_WINDOW"); e && *e) {   // a smaller window (plies), to test the reductions
-                int const k = std::max(6, std::atoi(e));
-                Z.max_win = std::min(Z.max_win, k - (par ? 1 - k % 2 : 0));
-                Z.max_loss = std::min(Z.max_loss, k - (par ? k % 2 : 0));
+                int const k = std::max(6, std::atoi(e));             // parity: the deepest of the class's parity up to k
+                Z.max_win = std::min(Z.max_win, k - (par ? (k - Z.WP) % 2 : 0));
+                Z.max_loss = std::min(Z.max_loss, k - (par ? (k - Z.LP) % 2 : 0));
         }
         std::uint8_t const WON = Z.WON, LOST = Z.LOST, WIN_LATER = Z.WIN_LATER, LOSS_LATER = Z.LOSS_LATER, PAWN_WIN = Z.PAWN_WIN,
                            PAWN_DRAW = Z.PAWN_DRAW, CAPT_DRAW = Z.CAPT_DRAW, CHANGED = Z.CHANGED, UNKNOWN = Z.UNKNOWN,
                            FRESH_WIN = Z.WIN1, FRESH_LOSS = Z.MATE;     // unordered: the two fresh codes
         int base = 0;
-        auto const in_win = [&](int d) { return d - base >= 1 && d - base <= Z.max_win; };
+        int const wmin = Z.min_win();                                   // the fastest win (giveaway: 0, no move)
+        auto const in_win = [&](int d) { return d - base >= wmin && d - base <= Z.max_win; };
         auto const in_loss = [&](int d) { return d >= base && d - base <= Z.max_loss; };
         auto const won = [&](std::uint8_t c) { return c == WON || Z.won(c); };
         auto const win_depth = [&](std::uint8_t c) { return c == WON ? 0 : Z.win_depth(c) + base; };
@@ -1499,7 +1535,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         // an exit's value for the side moving: unordered as wdl only (win, draw or loss in 1)
         auto const exit_value = [&](Pos const& p, MoveRef const& m) -> std::uint16_t {
                 if (ord) return move_value(p, to_move(p, m));
-                std::uint8_t const r = probe_wdl(to_move(p, m).next);
+                std::uint8_t const r = next_wdl(p, to_move(p, m));
                 return r == WDL_LOSS ? win(1) : r == WDL_DRAW ? std::uint16_t(0) : loss(1);
         };
         auto const exits_value = [&](Pos const& p) -> std::uint16_t {
@@ -1551,7 +1587,11 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                         else drawn = true;
                                         return true;
                                 });
-                                if (!any) { cells.put(id, loss_code(0)); ++n_loss; continue; }
+                                if (!any) {                                     // no move: the objective's end of the game
+                                        if (GIVEAWAY) { cells.put(id, win_code(0)); ++n_win; ++wins_at[0]; }
+                                        else { cells.put(id, loss_code(0)); ++n_loss; }
+                                        continue;
+                                }
                                 if (wn < INF) {
                                         md = std::max(md, wn);
                                         if (wn < 8) ++wins_at[std::size_t(wn)];
@@ -1667,7 +1707,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                         } else if (X && (c == WIN_LATER || c == LOSS_LATER)) {
                                                 std::uint16_t const v = exits_value(t.at(q));
                                                 int const d = plies(v);
-                                                bool const fits = is_win(v) ? d - nb >= 1 && d - nb <= Zc.max_win : d >= nb && d - nb <= Zc.max_loss;
+                                                bool const fits = is_win(v) ? d - nb >= Zc.min_win() && d - nb <= Zc.max_win : d >= nb && d - nb <= Zc.max_loss;
                                                 if (fits) cells.put(q, is_win(v) ? Zc.win_code(d - nb) : Zc.loss_code(d - nb));
                                         }
                                 }
@@ -1700,11 +1740,15 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 bool const shared = own.same_cells(other);      // both views the same cells: a depth is acted on once
                 int const col = own.k, opp = other.k;           // the tables' own data
                 bool const loss_phase = !shared || own.stm == 0, win_phase = !shared || own.stm == 1;
-                // this sweep's own losses and wins: parity one depth each, else both p - 1 and p; unordered the fresh codes
-                int const de = own.stm ? ply - 1 : ply, dw = own.stm ? ply : ply - 1;
+                // this sweep's own losses and wins: parity one depth each, else both p - 1 and p; unordered the fresh codes.
+                // Parity: White (the even plies) acts on its losses of depth p and Black on its wins of depth p (standard;
+                // giveaway, its wins in 0 first: the other way round), so a loss in d of one side marks the other's wins
+                // in d + 1 for its next sweep, and a win in d its loss candidates, checked in its next sweep for d + 1
+                bool const own_loss_now = (own.stm == 0) == (WIN_PARITY == 1);
+                int const de = own_loss_now ? ply : ply - 1, dw = own_loss_now ? ply - 1 : ply;
                 int const de1 = par ? de : ply - 1, de2 = par ? de : ply, dw1 = par ? dw : ply - 1, dw2 = par ? dw : ply;
                 auto const lcode = [&](int d) { return d >= 0 && in_loss(d) ? loss_code(d) : UNKNOWN; };
-                auto const wcode = [&](int d) { return d >= 1 && in_win(d) ? win_code(d) : UNKNOWN; };
+                auto const wcode = [&](int d) { return d >= wmin && in_win(d) ? win_code(d) : UNKNOWN; };
                 std::uint8_t const cl = ord ? lcode(de1) : FRESH_LOSS, cl2 = ord ? lcode(de2) : FRESH_LOSS,
                                    cw = ord ? wcode(dw1) : FRESH_WIN, cw2 = ord ? wcode(dw2) : FRESH_WIN;
                 bool const has_w = cw != UNKNOWN, has_w2 = cw2 != UNKNOWN;
@@ -2104,7 +2148,7 @@ void solve_group_wdl_in(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 for_each_move(pad_pos(p), [&](MoveRef const& m) {
                                         any = true;
                                         if (inside_ref(m)) { in = true; return true; }
-                                        std::uint8_t const r = probe_wdl(to_move(p, m).next);     // the child's, for its side to move
+                                        std::uint8_t const r = next_wdl(p, to_move(p, m));     // the child's, for its side to move
                                         if (r == WDL_LOSS) wins = true;
                                         else if (r == WDL_DRAW) drawn = true;
                                         return true;
@@ -2277,7 +2321,7 @@ void solve_group_wdl4s(Group const& g, DepthSink<std::uint16_t>& sink, Execution
                                 for_each_move(pad_pos(p), [&](MoveRef const& m) {
                                         any = true;
                                         if (inside_ref(m)) { in = true; return true; }
-                                        std::uint8_t const r = probe_wdl(to_move(p, m).next);
+                                        std::uint8_t const r = next_wdl(p, to_move(p, m));
                                         if (r == WDL_LOSS) wins = true;
                                         else if (r == WDL_DRAW) drawn = true;
                                         return true;
@@ -2529,7 +2573,7 @@ void solve_group_wdlz(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionP
                                 for_each_move(pad_pos(p), [&](MoveRef const& m) {
                                         any = true;
                                         if (inside_ref(m)) { in = true; return true; }
-                                        std::uint8_t const r = probe_wdl(to_move(p, m).next);
+                                        std::uint8_t const r = next_wdl(p, to_move(p, m));
                                         if (r == WDL_LOSS) wins = true;
                                         else if (r == WDL_DRAW) drawn = true;
                                         return true;
@@ -3086,7 +3130,7 @@ std::vector<Material> stored_materials_up_to(int n)
 {
         std::vector<Material> out;
         for (Material const c : materials_up_to(n))
-                if (stored(c) && in_run(c)) out.push_back(c);
+                if (stored(c) && in_run(c) && in_objective(c)) out.push_back(c);
         return out;
 }
 
@@ -3231,7 +3275,9 @@ std::string show_value(std::uint16_t v)
 // it come 8 bytes, the XXH64 (seed 0) of every byte before them, little-endian (computed page by page; the same as
 // xxhsum -H64 of the file without its last 8 bytes).
 
-std::string rules_name() { return CHECKERS ? "checkers" : "international"; }
+// the rules and the objective as the files' tag names them (the tag has at most 31 characters: with an objective other
+// than the standard one, international is shortened to intl, e.g. "intl-breakthrough 6x6 dtm")
+std::string rules_name() { return OBJECTIVE != Objective::standard ? std::string(CHECKERS ? "checkers" : "intl") + "-" + objective_name() : CHECKERS ? "checkers" : "international"; }
 std::string probe_tag(std::string const& kind) { return rules_name() + " " + board_name() + " " + kind; }
 
 // XXH64, seed 0, of n bytes, fed a page at a time
@@ -3471,11 +3517,12 @@ std::uint16_t probe_file_value(Pos const& p0, Pos const& p, Material m)
 // win, draw or loss from the .wdl files (the search's lookup): the best of the captures, or one read
 std::uint8_t probe_file_wdl(Pos const& p0)
 {
-        if ((p0.m[p0.stm] | p0.k[p0.stm]).empty()) return WDL_LOSS;
+        if ((p0.m[p0.stm] | p0.k[p0.stm]).empty()) return wdl_of(no_move_value());
         if (has_capture(p0)) {
                 bool won = false, drawn = false;
                 for_each_move(pad_pos(p0), [&](MoveRef const& m) {
-                        std::uint8_t const r = probe_file_wdl(to_move(p0, m).next);
+                        Move const mv = to_move(p0, m);
+                        std::uint8_t const r = wins_at_once(p0, mv) ? std::uint8_t(WDL_LOSS) : probe_file_wdl(mv.next);
                         won |= r == WDL_LOSS;
                         drawn |= r == WDL_DRAW;
                         return !won;
@@ -3639,7 +3686,7 @@ int main(int argc, char* argv[])
         // tbver <dir> wp bp wm bm [seq|par|threads=N]: ver of one material's probe files (Ronald's rtbver; dtm). Built from
         // this source with -DEGDB_TBVER=1, the program offers nothing else
         if (a.size() == 1 && a[0] == "board") {
-                std::cout << board_name() << (CHECKERS ? " checkers" : " international") << " mirror=" << mirror_name() << " men=" << start_men() << std::endl;
+                std::cout << board_name() << (CHECKERS ? " checkers" : " international") << " mirror=" << mirror_name() << " men=" << start_men() << " objective=" << objective_name() << std::endl;
                 return 0;
         }
         if (a.size() != 5 && a.size() != 6) { std::cerr << "usage: tbver <dir> wp bp wm bm [seq|par|threads=N]" << std::endl; return 2; }
@@ -3661,7 +3708,7 @@ int main(int argc, char* argv[])
                 return Material{ wm, wp - wm, bm, bp - bm };
         };
         if (a.size() == 1 && a[0] == "board") {                      // the board this binary was built for (its tree's name)
-                std::cout << board_name() << (CHECKERS ? " checkers" : " international") << " mirror=" << mirror_name() << " men=" << start_men() << std::endl;
+                std::cout << board_name() << (CHECKERS ? " checkers" : " international") << " mirror=" << mirror_name() << " men=" << start_men() << " objective=" << objective_name() << std::endl;
                 return 0;
         }
         if ((a.size() == 2 || a.size() == 3) && a[0] == "bench") {   // what the rules cost per position
@@ -3706,6 +3753,8 @@ int main(int argc, char* argv[])
                         else if (parse_granularity(a[i])) {}
                         else { std::cerr << "unknown option " << a[i] << std::endl; return 2; }
                 }
+                // giveaway (wins in 0, the dtm parity turned over): only the generic engine has the objective's parity
+                if (GIVEAWAY && !g_engine) { std::cerr << "build: giveaway is built by the generic engine only (no frontier, scan, cell8, rtb, wdl*)" << std::endl; return 2; }
                 if (g_engine) {
                         g_eng.parity = g_eng.ordered && g_metric == Metric::dtm;
                         g_eng.exit_depths = g_eng.ordered && (g_metric == Metric::dtm || (g_metric == Metric::dtc && g_granularity != Granularity::material));

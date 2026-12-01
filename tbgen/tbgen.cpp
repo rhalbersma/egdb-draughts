@@ -4,11 +4,12 @@
 //          http://www.boost.org/LICENSE_1_0.txt)
 
 // tbgen: Syzygy style builds (after R. de Man's rtbgen, the "regular" chess tablebase generator) for draughts, two-sided,
-// for three metrics, with the per-material index of thompson86 (src/materials_6x6.hpp). As rtbgen's letter names its
-// chess variant, the first letter names the rules: itbgen for international draughts, ctbgen for English checkers
-// (-DEGDB_6X6_CHECKERS=1). Built for one board (see src/egdb_6x6.cpp: EGDB_WIDTH, EGDB_HEIGHT; the CMake targets itbgen
-// and ctbgen on 6x6, itbgen_10x10, ctbgen_8x8), which names the top of the tree (6x6/, 8x8/, 10x10/) and which
-// `tbgen board` prints. Below, `tbgen` stands for either program. The value of
+// for three metrics, with the per-material index of thompson86 (src/materials_6x6.hpp). Built once per rules
+// (international draughts, or English checkers with -DEGDB_6X6_CHECKERS=1), objective (-DEGDB_OBJECTIVE, below) and
+// board (see src/egdb_6x6.cpp: EGDB_WIDTH, EGDB_HEIGHT), and named as GCC names its cross compilers:
+// <rules>[-<objective>]-<board>-tbgen (CMake: international-6x6-tbgen, checkers-giveaway-6x6-tbgen,
+// international-10x10-tbgen, ...); `tbgen board` prints the board, the rules and the objective. Below, `tbgen` stands
+// for any of them. The value of
 // a position, for the side to move:
 //   0          draw
 //   2n + 2     win in n plies (n >= 1; giveaway n >= 0, 0: no move)
@@ -54,7 +55,7 @@
 // files; each probe file is written once, sequentially.
 //
 // build: g++-14 -std=c++23 -O2 -march=native -fopenmp -I<xstd-bits>/include -I<xstd-ints>/include
-//        -I<xstd-misc>/include -I<tabula>/include tbgen/tbgen.cpp -lzstd -ltbb -o itbgen
+//        -I<xstd-misc>/include -I<tabula>/include tbgen/tbgen.cpp -lzstd -ltbb -o international-6x6-tbgen
 // usage: tbgen build <dir> wp bp wm bm dtm [seq|par|threads=N] [bits=8|4] [primary=depth|wdl] [frontier|scan|cell8|rtb] [auto|groups|bytes|array] [stats] [material|tempi|configuration] [mem=MB]
 //                                                            gen of one material (the probe files of the materials its
 //                                                            moves lead into must exist): its .dtm and .wdl files; the
@@ -65,8 +66,14 @@
 //                                                            probe files: every position against its moves, the .wdl
 //                                                            against the .dtm
 //        tbgen board                                        the board and rules of this binary (e.g. "8x8 checkers")
-//        tbgen plan n <metric> [granularity]                per stored material with at most n pieces: slots,
-//                                                            positions, groups, the largest group, MB needed (rung 0)
+//        tbgen configure n <metric> [granularity]           per stored material with at most n pieces: slots,
+//                                                            positions, groups, the largest group, MB needed (rung 0);
+//                                                            run once by a database project's configure step (plan:
+//                                                            the same, its old name)
+//        tbgen check <dir> <name>                           the integrity of a material's probe files (name as the
+//                                                            store's, np-wp-bp-wm-bm): the tag, the XXH64 at the end and
+//                                                            the package's structure. Exit 0 ok, 1 damaged, 77 not built
+//                                                            (ctest's SKIP_RETURN_CODE)
 //        tbgen checkall <dir> n dtm [threads]               every material of at most n pieces against egdb_6x6
 //                                                            (built in memory); every value against its successors;
 //                                                            the .wdl against the values
@@ -139,8 +146,8 @@ std::string duration(double s)
 
 // ---------------------------------------------------------------- the objective
 //
-// The same moves, another end of the game: a compile-time choice (-DEGDB_OBJECTIVE=0, 1 or 2; the targets itbgen,
-// itbgen_giveaway, itbgen_breakthrough and their tbver):
+// The same moves, another end of the game: a compile-time choice (-DEGDB_OBJECTIVE=0, 1 or 2; the targets
+// international-6x6-tbgen, international-giveaway-6x6-tbgen, international-breakthrough-6x6-tbgen, and as for checkers):
 //   0 standard     a side without moves (no pieces included) loses
 //   1 giveaway     a side without moves (no pieces included) wins: a win in 0 plies. The dtm parity turns over: a win
 //                  takes an even number of plies and a loss an odd one (WIN_PARITY)
@@ -3642,6 +3649,43 @@ bool tbver_material(std::string const& dir, Material c, ExecutionPolicy const& p
         return ok;
 }
 
+// check <dir> <name>: the integrity of a material's two probe files, without its values (a database project's ctest):
+// each file's size against its header, the XXH64 at the end against its bytes, the tag (rules, objective, board, kind),
+// and the package's structure as a probe opens it. 0 both sound, 1 damaged or only one there, 77 neither (not built yet)
+int check_material(std::string const& dir, std::string const& name)
+{
+        int np = 0, wp = 0, bp = 0, wm = 0, bm = 0;
+        if (std::sscanf(name.c_str(), "%d-%d-%d-%d-%d", &np, &wp, &bp, &wm, &bm) != 5 || np != wp + bp || wm > wp || bm > bp || wm < 0 || bm < 0) {
+                std::cerr << "check: not a material name (np-wp-bp-wm-bm): " << name << std::endl;
+                return 2;
+        }
+        Material const m{ wm, wp - wm, bm, bp - bm };
+        if (!stored(m) || probe_name(m) != name) { std::cerr << "check: " << name << " is not a stored material of this board" << std::endl; return 2; }
+        bool const has_dtm = std::filesystem::exists(probe_path(dir, m, "dtm")), has_wdl = std::filesystem::exists(probe_path(dir, m, "wdl"));
+        if (!has_dtm && !has_wdl) { std::cout << "check " << name << ": not built" << std::endl; return 77; }
+        bool ok = true;
+        for (std::string const kind : { "dtm", "wdl" }) {
+                std::string const path = probe_path(dir, m, kind);
+                std::ifstream in(path, std::ios::binary);
+                if (!in) { std::cout << "check " << name << ": " << path << " missing" << std::endl; ok = false; continue; }
+                std::vector<std::uint8_t> const bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                sl::PackHeader h{};
+                if (bytes.size() < sizeof h + 8) { std::cout << "check " << name << ": " << path << " too short" << std::endl; ok = false; continue; }
+                std::memcpy(&h, bytes.data(), sizeof h);
+                std::uint64_t trailer = 0;
+                for (int k = 0; k < 8; ++k) trailer |= std::uint64_t(bytes[bytes.size() - 8 + std::size_t(k)]) << (8 * k);
+                std::uint64_t const x = xxh64_pages(bytes.data(), bytes.size() - 8);
+                std::string why;
+                if (h.file_bytes != bytes.size()) why = std::format("{} bytes, the header says {}", bytes.size(), h.file_bytes);
+                else if (x != trailer) why = std::format("XXH64 {:016x}, the file ends with {:016x}", x, trailer);
+                else if (!open_probe_file(dir, m, kind, &why)) {}
+                else why.clear();
+                if (!why.empty()) { std::cout << "check " << name << ": " << path << ": " << why << std::endl; ok = false; continue; }
+                std::cout << "check " << name << ": " << kind << " ok, " << thousands(bytes.size()) << " bytes, XXH64 " << std::format("{:016x}", x) << std::endl;
+        }
+        return ok ? 0 : 1;
+}
+
 // every stored material whose .dtm and .wdl files exist in the store (for queries and whole-store checks)
 std::vector<Material> open_store(std::string const& dir, int n)
 {
@@ -3715,7 +3759,8 @@ int main(int argc, char* argv[])
                 run_bench(std::stoi(a[1]), a.size() == 3 ? std::stoi(a[2]) : 2000);
                 return 0;
         }
-        if (a.size() >= 3 && a[0] == "plan" && parse_metric(a[2])) {
+        if (a.size() == 3 && a[0] == "check") return check_material(a[1], a[2]);
+        if (a.size() >= 3 && (a[0] == "configure" || a[0] == "plan") && parse_metric(a[2])) {
                 // the needs are the engine's (bits=, primary=wdl as for build); `old` gives those of the older loops
                 g_engine = g_cell8 = true;
                 for (std::size_t i = 3; i < a.size(); ++i) {
@@ -3724,7 +3769,7 @@ int main(int argc, char* argv[])
                         else if (a[i] == "primary=wdl") g_eng.bits = 4;
                         else if (a[i] == "primary=depth") {}
                         else if (a[i] == "old") g_engine = false;
-                        else { std::cerr << "plan n wdl|dtz|dtc|dtm [material|tempi|configuration] [bits=N] [primary=wdl] [old]" << std::endl; return 2; }
+                        else { std::cerr << "configure n wdl|dtz|dtc|dtm [material|tempi|configuration] [bits=N] [primary=wdl] [old]" << std::endl; return 2; }
                 }
                 print_plan(stored_materials_up_to(parse_pieces(a[1])));
                 return 0;
@@ -3775,7 +3820,7 @@ int main(int argc, char* argv[])
                 return check_all(a[1], parse_pieces(a[2]), a.size() == 5 ? std::stoi(a[4]) : 4) ? 0 : 1;
         if (a.size() == 5 && a[0] == "cmp86" && parse_metric(a[4])) return compare_thompson86(a[1], a[2], parse_pieces(a[3])) ? 0 : 1;
         if (a.size() >= 2 && a[0] == "probe") return probe_positions(a[1], std::vector<std::string>(a.begin() + 2, a.end())) ? 0 : 1;
-        std::cerr << "usage: " << (CHECKERS ? "ctbgen" : "itbgen") << " build <dir> wp bp wm bm dtm [seq|par|threads=N] [bits=8|4] [primary=depth|wdl] [frontier|scan|cell8|rtb] [auto|groups|bytes|array] [stats] [material|tempi|configuration] [mem=MB]"
-                     " | bench n [samples] | plan n dtm|dtc|dtz [granularity] | checkall <dir> n dtm [threads] | cmp86 <dir> <dir_thompson86> n dtm | probe <dir> [FEN...]" << std::endl;
+        std::cerr << "usage: tbgen build <dir> wp bp wm bm dtm [seq|par|threads=N] [bits=8|4] [primary=depth|wdl] [frontier|scan|cell8|rtb] [auto|groups|bytes|array] [stats] [material|tempi|configuration] [mem=MB]"
+                     " | bench n [samples] | configure n dtm|dtc|dtz [granularity] | check <dir> <name> | checkall <dir> n dtm [threads] | cmp86 <dir> <dir_thompson86> n dtm | probe <dir> [FEN...]" << std::endl;
         return 2;
 }

@@ -1,11 +1,15 @@
 # tbgen: Syzygy style builds for draughts and checkers
 
 `tbgen.cpp` builds endgame databases in the manner of R. de Man's `rtbgen` (the generator of the Syzygy tablebases
-for chess, whose `r` names its variant, regular chess, as `a` names atomic and `s` suicide). Here the first letter names
-the rules: **`itbgen`** for international draughts and **`ctbgen`** for English checkers (`-DEGDB_6X6_CHECKERS=1`),
-on 6×6 by default, on any tabula draughts board (bitboards in blocks of 64 squares) with `-DEGDB_WIDTH`, `-DEGDB_HEIGHT`,
-`-DEGDB_PARITY` (a1 dark or light) and `-DEGDB_LAKE` (removed squares), or a tabula preset with `-DEGDB_BOARD` (CMake:
-`ctbgen_8x8`, `itbgen_10x10`, `ctbgen_8x8_p0`, `itbgen_10x10_j10`, `itbgen_6x5`). Where the board has no colour mirror
+for chess, whose `r` names its variant, regular chess, as `a` names atomic and `s` suicide). Here the binaries are
+named as GCC names its cross compilers, `<rules>[-<objective>]-<board>-tbgen`: the rules (**international** draughts,
+or English **checkers**, `-DEGDB_6X6_CHECKERS=1`), the objective (standard, or **giveaway**: no moves wins, or
+**breakthrough**: the first promotion wins; `-DEGDB_OBJECTIVE=0, 1, 2`) and the board, 6×6 by default, any tabula
+draughts board (bitboards in blocks of 64 squares) with `-DEGDB_WIDTH`, `-DEGDB_HEIGHT`, `-DEGDB_PARITY` (a1 dark or
+light) and `-DEGDB_LAKE` (removed squares), or a tabula preset with `-DEGDB_BOARD`. CMake builds the 6×6 arsenal (both
+rules × the three objectives, e.g. `international-6x6-tbgen`, `checkers-giveaway-6x6-tbgen`) and
+`checkers-8x8-tbgen`, `international-10x10-tbgen`, `checkers-8x8-p0-tbgen`, `international-10x10-j10-tbgen`,
+`international-6x5-tbgen`, `international-12x12-tbgen` (`-DEGDB_TOOLCHAINS=` picks some). Where the board has no colour mirror
 (an odd width with an even height, or a lake that is not symmetric), every material is built in both colours.
 Below, `tbgen` stands for either. It is adapted to draughts and to the design notes in
 [`literature/egdb_primitives.md`](../literature/egdb_primitives.md). It shares its metrics, materials, index, groups
@@ -25,11 +29,11 @@ passes.
 As Ronald's `rtbgen` and `rtbver`, two programs; the Snakefile runs both in one run, two jobs per material, `gen_<m>`
 and `ver_<m>`, interleaved: a material's ver is scheduled as soon as its probe files exist, next to the other gens.
 
-* **`tbgen`** (`itbgen`, `ctbgen`) builds one material per call, in the order of captures and promotions. It solves
+* **`tbgen`** (`<toolchain>-tbgen`) builds one material per call, in the order of captures and promotions. It solves
   the material in memory, reading the materials its moves lead into from their `.dtm` probe files (pass 0 and the
   exits), and at the end writes, from the values still in memory, its two **probe files**, which the search reads. No
   checks inside, and no other files.
-* **`tbver`** (`itbver`, `ctbver`, built from the same source with `-DEGDB_TBVER=1`) verifies one material's probe
+* **`tbver`** (`<toolchain>-tbver`, built from the same source with `-DEGDB_TBVER=1`) verifies one material's probe
   files (`ver=0` skips it): it rebuilds the material's values from its own `.dtm` file, reading the other materials
   from their `.dtm` files, checks every position of both sides against its moves, and checks that the `.wdl` file
   holds the outcome of the `.dtm` value at every stored position. A table of distances that agrees with every move is
@@ -169,17 +173,19 @@ Instead of `cell8`, the build options take (synthesis §7.6–7.8):
 
 ## Build and run
 
-With CMake's two steps, which check the machine (cores, memory, disk) and write the Snakemake profile, see
-[`databases/`](../databases/): `cmake -S databases -B build/x -DBUILDER=tbgen -DPIECES=6`, then `cmake --build build/x`.
-The CMake targets `itbgen`, `ctbgen` and their verifiers `itbver`, `ctbver` (`ctbgen_8x8`, `itbgen_10x10` on the
-full boards) fetch Boost 1.89 (Hash2 and Container) from source. By hand (Boost.Hash2's headers on the include path):
+As a toolchain and a database project, the way a C++ project uses an installed compiler: build the toolchain here
+(`cmake -B build`, `cmake --build build -j`), install it into a database project (`cmake --install build --prefix
+<project>/toolchain`), and in the project `cmake -B build`, `cmake --build build`, `ctest --test-dir build`. The project
+says what to build in its `src/CMakeLists.txt`, e.g. `egdb_databases(RULES international checkers OBJECTIVES standard
+giveaway breakthrough BOARDS 6x6 PIECES 6v6)`; see [`examples/solving_6x6/`](../examples/solving_6x6/). The toolchain's
+CMake targets fetch Boost 1.89 (Hash2 and Container) from source. By hand (Boost.Hash2's headers on the include path):
 
 ```bash
-g++-14 -std=c++23 -O2 -march=native -fopenmp -I<boost-hash2>/include -I<xstd-bits>/include -I<xstd-ints>/include -I<xstd-misc>/include -I<tabula>/include tbgen/tbgen.cpp -lzstd -ltbb -o build/itbgen
+g++-14 -std=c++23 -O2 -march=native -fopenmp -I<boost-hash2>/include -I<xstd-bits>/include -I<xstd-ints>/include -I<xstd-misc>/include -I<tabula>/include tbgen/tbgen.cpp -lzstd -ltbb -o build/international-6x6-tbgen
 ```
 
 ```bash
-snakemake -s tbgen/Snakefile --cores 4 --config engine=build/itbgen dir=data/international/6x6 pieces=8
+snakemake -s tbgen/Snakefile --cores 4 --config engine=build/international-6x6-tbgen dir=data/international/6x6 pieces=8
 ```
 
 `policy=par` runs each job with `std::execution::par`; `rounds=scan` finds the frontiers by full scans. Development

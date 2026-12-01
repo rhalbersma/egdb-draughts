@@ -6,10 +6,11 @@
 """The plan of a per-material build, shared by the Snakefiles of thompson86 and tbgen (synthesis section 7.3).
 
 Each engine reports, per material, its sizes and the memory a build needs at each rung of the memory ladder (its
-`plan` command, estimated from its own data structures and calibrated against measured peaks). From that:
+`configure` command, estimated from its own data structures and calibrated against measured peaks). From that:
 
   - the memory budget: `--resources mem_mb=N` when given (Snakemake then never runs jobs whose claims exceed it
-    together), else `config mem_mb`, else 75 % of the physical memory (the rest for the page cache of finished files);
+    together), else `config memory` (MiB, or 44G; 0: none), else `config mem_mb`, else 75 % of the physical memory
+    (the rest for the page cache of finished files);
   - a job's claim: its rung-0 need if that fits the budget, else the whole budget, so that a big material waits for
     the whole machine instead of squeezing other jobs, and the engine takes the highest rung that fits its claim;
   - a job's priority: the critical path, its own work plus the longest chain of jobs that need it (0 to 1000), so that
@@ -26,11 +27,23 @@ def memory_budget_mb(workflow, config):
     if 'mem_mb' in workflow.global_resources:
         v = workflow.global_resources['mem_mb']
         return int(getattr(v, 'value', v))                 # Snakemake 9 wraps a resource in an object
+    with open('/proc/meminfo') as f:
+        total_mb = next(int(line.split()[1]) for line in f if line.startswith('MemTotal:')) // 1024
+    if 'memory' in config:                                 # MiB, or 512M, 44G, 1T; 0: no budget (the whole memory)
+        mb = parse_memory_mb(config['memory'])
+        return mb if mb > 0 else total_mb
     if 'mem_mb' in config:
         return int(config['mem_mb'])
-    with open('/proc/meminfo') as f:
-        total_kb = next(int(line.split()[1]) for line in f if line.startswith('MemTotal:'))
-    return int(total_kb / 1024 * 0.75)
+    return int(total_mb * 0.75)
+
+
+def parse_memory_mb(v):
+    """a memory setting in MiB: a plain number is MiB (as VMware, QEMU -m, chesstb --mem); M, G or T scale it"""
+    s = str(v).strip().upper().removesuffix('IB').removesuffix('B')
+    scale = {'M': 1, 'G': 1024, 'T': 1024 * 1024}
+    if s and s[-1] in scale:
+        return int(float(s[:-1]) * scale[s[-1]])
+    return int(s)
 
 
 def load_plan(command):
@@ -96,7 +109,7 @@ def check_budget(plan, budget, config):
     if over and str(config.get('mem_check', '1')) != '0':
         worst = ', '.join(f'{m} ({mb:,} MB)' for mb, m in reversed(over[-5:]))
         raise ValueError(f'{len(over)} materials need more than the memory budget of {budget:,} MB even at rung 1: '
-                         f'{worst}. Give more memory (--resources mem_mb, or MEM_MB in the CMake configure step), '
+                         f'{worst}. Give more memory (--resources mem_mb, or EGDB_MEMORY in a database project, config memory), '
                          f'a finer granularity, or config mem_check=0 to run over the budget anyway.')
 
 

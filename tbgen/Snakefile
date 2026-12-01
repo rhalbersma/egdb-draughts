@@ -3,9 +3,11 @@
 #    (See accompanying file LICENSE_1_0.txt or copy at
 #          http://www.boost.org/LICENSE_1_0.txt)
 
-# tbgen: Syzygy style builds for 6x6 international draughts (itbgen), or English checkers with the engine built for it
-# (ctbgen, -DEGDB_6X6_CHECKERS=1), or another board (ctbgen_8x8, itbgen_10x10, any tabula board; `<engine> board` says
-# whether the board has a colour mirror, and without one every material is built in both colours), two-sided: one of
+# tbgen: Syzygy style builds with one of the toolchain's tbgen (<rules>[-<objective>]-<board>-tbgen, e.g.
+# international-6x6-tbgen, checkers-giveaway-6x6-tbgen, international-10x10-tbgen; `<engine> board` says the board, the
+# rules, the objective and whether the board has a colour mirror: without one every material is built in both colours).
+# A database project (find_package(egdb), egdb_databases()) runs it with the config its configure step wrote; it also
+# runs on its own, as below. Two-sided: one of
 # each pair of a material and its colour mirror, built in the order of the DAG of captures and promotions. A material
 # is named np-wp-bp-wm-bm (pieces, white pieces, black pieces, white men, black men, two digits each, e.g.
 # 12-06-06-03-03); inside, a tuple (wm, wk, bm, bk) with kings.
@@ -32,14 +34,16 @@
 # the gen jobs other than the probe files. A gen needs the .dtm files of the materials its moves lead into; a ver needs
 # its material's .dtm and .wdl and the same .dtm files.
 #
-# Memory (synthesis 7.3): the engine's `plan` gives every material's need; each gen claims its rung-0 need, or the
-# whole budget if that does not fit (the build then writes its depths to group files, rung 1, with sink=auto). Pass the
-# budget as --resources mem_mb=N (else config mem_mb, else 75 % of physical memory). Priorities follow the critical
+# Memory (synthesis 7.3): the engine's `configure` gives every material's need (plan_dir=<dir>: read from the
+# configure-<granularity>.tsv files a database project's configure step wrote there, else asked of the engine); each gen
+# claims its rung-0 need, or the whole budget if that does not fit (the build then writes its depths to group files,
+# rung 1, with sink=auto). The budget: --resources mem_mb=N, else config memory (MiB, or 512M, 44G, 1T; 0: none), else
+# 75 % of physical memory. Priorities follow the critical
 # path. granularity=auto (default): a material is cut into finer groups only if it does not fit the budget whole (then
 # by tempi, then by configuration); granularity=material|tempi|configuration sets one for the run.
 #
 # usage (from the root of the repo; pieces=6v6: at most 6 pieces a side, pieces=12: every material of up to 12 pieces):
-#   snakemake -s tbgen/Snakefile --cores 10 --keep-going --config engine=build/itbgen dir=data/international/6x6 pieces=6v6
+#   snakemake -s tbgen/Snakefile --cores 10 --keep-going --config engine=build/international-6x6-tbgen dir=data/international/6x6 pieces=6v6
 # The generic engine is the default; rounds=cell8|scan|frontier|rtb name an older loop.
 # policy=share (default): memory first, then cores. Every job claims its memory need; Snakemake runs as many side by
 # side as the budget and --cores allow. A job that claims the fraction f of the budget can have at most 1 / f jobs
@@ -55,7 +59,7 @@
 # a position).
 
 import os
-ENGINE = config.get('engine', 'build/itbgen')
+ENGINE = config.get('engine', 'build/international-6x6-tbgen')
 VER_ENGINE = config.get('ver_engine', os.path.join(os.path.dirname(ENGINE), os.path.basename(ENGINE).replace('gen', 'ver')))
 VER = str(config.get('ver', 1)) not in ('0', 'false', 'False')       # tbver after every gen
 BASE = config.get('dir', 'data/international/6x6')   # <data>/<rules>/<board>
@@ -170,9 +174,11 @@ MEM = memory_budget_mb(workflow, config)
 # granularity=auto: a material is cut finer only if it has to be. Per material the coarsest granularity whose need fits
 # the budget (the values do not depend on the grouping; finer groups are slower: more exits, more groups); if none
 # fits, the finest, and check_budget reports it
+PLAN_DIR = config.get('plan_dir')     # a database project's configure step: configure-<granularity>.tsv there
 def _plan(g):
-    return {k: v for k, v in load_plan([ENGINE, 'plan', PIECES, METRIC, g] + ENGINE_OPTS.split() + (['old'] if ROUNDS else [])).items()
-            if k in {name(m) for m in MATERIALS}}
+    _f = os.path.join(PLAN_DIR, f'configure-{g}.tsv') if PLAN_DIR and not ENGINE_OPTS and not ROUNDS else None
+    _cmd = ['cat', _f] if _f and os.path.exists(_f) else [ENGINE, 'configure', PIECES, METRIC, g] + ENGINE_OPTS.split() + (['old'] if ROUNDS else [])
+    return {k: v for k, v in load_plan(_cmd).items() if k in {name(m) for m in MATERIALS}}
 
 if GRANULARITY == 'auto':
     _order = ('material', 'tempi', 'configuration')

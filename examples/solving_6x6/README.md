@@ -51,7 +51,9 @@ egdb_databases(RULES international checkers OBJECTIVES standard giveaway breakth
 One database at a time: `egdb_database(<name> RULES <rules> [OBJECTIVE <objective>] BOARD <board> PIECES <pieces>)`.
 `PIECES 6v6` is every material of the games that start with 6 men a side; `PIECES 8` every material of up to 8
 pieces. Options: `GRANULARITY` (auto, material, tempi, configuration), `POLICY` (share, auto, fill, par, seq), `VER`
-(ON: tbver after every material).
+(ON: tbver after every material), `FULL` (ON: the gens and vers read the materials they need from their full files,
+an intermediate removed once nothing needs it; OFF: from their `.dtm` files, much slower). `FULL ON` builds only on
+verified files, so `VER OFF` needs `FULL OFF`.
 
 ## Configure, build, test
 
@@ -73,7 +75,7 @@ ctest --test-dir build -j 10
 | `cmake --build build` | every database, one after another, each on the whole machine (Snakemake inside; a failed material does not stop the others). Run again, it checks that everything is done |
 | `--target checkers-giveaway-6x6` | one database |
 | `--target checkers-giveaway-6x6.08-04-04-04-04` | one material, and the materials it needs |
-| `--target clean` | removes what the builds wrote (`dtm/`, `wdl/`, `log/`), keeping the configuration; `rm -rf build` removes all |
+| `--target clean` | removes what the builds wrote (`dtm/`, `wdl/`, `full/`, `log/`), keeping the configuration; `rm -rf build` removes all |
 | `ctest --test-dir build` | one test per material: the integrity of its probe files (the tag, the XXH64 at the end, the structure); a material not built yet is skipped. `-L checkers-giveaway-6x6` for one database |
 
 tbver, the integration test (every position against its moves), runs inside the build after every material.

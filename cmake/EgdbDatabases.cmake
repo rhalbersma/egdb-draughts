@@ -7,12 +7,15 @@
 #
 #   egdb_databases(RULES international checkers OBJECTIVES standard giveaway breakthrough BOARDS 6x6 PIECES 6v6)
 #   egdb_database(<name> RULES <rules> [OBJECTIVE <objective>] BOARD <board> PIECES <pieces> [GRANULARITY <g>]
-#                 [POLICY <p>] [VER ON|OFF])
+#                 [POLICY <p>] [VER ON|OFF] [FULL ON|OFF])
 #
 # egdb_databases is the matrix: one database per rules x objective x board, named after its toolchain
 # (<rules>[-<objective>]-<board>, e.g. checkers-giveaway-6x6). Every database is a directory of the build tree, its store
 # (build/<name>/: dtm/, wdl/, log/, and what the configure step wrote), and gives:
 #
+#   options       VER (ON: tbver after every material), FULL (ON: the gens and vers read the full files of the materials
+#                 they need, an intermediate removed once nothing needs it; OFF: they read the .dtm files, much slower).
+#                 FULL ON builds only on verified files, so VER OFF needs FULL OFF
 #   configure     `<toolchain>-tbgen configure`, once: the materials and their memory needs (configure-*.tsv), and the
 #                 Snakemake config (config.yaml: the tools, the settings and the toolchain's commit)
 #   targets       databases (the default: every database, one after another, each on the whole machine), <name> (one
@@ -64,7 +67,7 @@ function(_egdb_toolchain_name out rules objective board)
 endfunction()
 
 function(egdb_database name)
-    cmake_parse_arguments(PARSE_ARGV 1 arg "" "RULES;OBJECTIVE;BOARD;PIECES;GRANULARITY;POLICY;VER" "")
+    cmake_parse_arguments(PARSE_ARGV 1 arg "" "RULES;OBJECTIVE;BOARD;PIECES;GRANULARITY;POLICY;VER;FULL" "")
     foreach(required IN ITEMS RULES BOARD PIECES)
         if(NOT DEFINED arg_${required})
             message(FATAL_ERROR "egdb_database(${name}): ${required} is missing")
@@ -82,6 +85,12 @@ function(egdb_database name)
     if(NOT DEFINED arg_VER)
         set(arg_VER ON)
     endif()
+    if(NOT DEFINED arg_FULL)
+        set(arg_FULL ON)
+    endif()
+    if(arg_FULL AND NOT arg_VER)
+        message(FATAL_ERROR "egdb_database(${name}): VER OFF needs FULL OFF (the full files are built on only once verified)")
+    endif()
     _egdb_toolchain_name(toolchain ${arg_RULES} ${arg_OBJECTIVE} ${arg_BOARD})
     if(NOT toolchain IN_LIST EGDB_TOOLCHAINS)
         message(FATAL_ERROR "egdb_database(${name}): the toolchain ${toolchain} is not in ${EGDB_TOOLCHAIN_DIR} "
@@ -93,8 +102,13 @@ function(egdb_database name)
 
     # configure: the materials and their needs, once per configure (again when the toolchain is installed anew)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${tool}")
+    if(arg_FULL)
+        set(full 1)
+    else()
+        set(full 0)
+    endif()
     foreach(granularity IN ITEMS material tempi)
-        execute_process(COMMAND "${tool}" configure ${arg_PIECES} dtm ${granularity}
+        execute_process(COMMAND "${CMAKE_COMMAND}" -E env EGDB_FULL=${full} "${tool}" configure ${arg_PIECES} dtm ${granularity}
                         OUTPUT_FILE "${store}/configure-${granularity}.tsv" COMMAND_ERROR_IS_FATAL ANY)
     endforeach()
     file(STRINGS "${store}/configure-material.tsv" lines REGEX "^[0-9][0-9]-")
@@ -124,6 +138,7 @@ memory: ${memory}
 granularity: ${arg_GRANULARITY}
 policy: ${arg_POLICY}
 ver: ${ver}
+full: ${full}
 toolchain: ${EGDB_TOOLCHAIN_DIR}
 toolchain_commit: ${EGDB_COMMIT}
 ")
@@ -149,7 +164,7 @@ toolchain_commit: ${EGDB_COMMIT}
         add_test(NAME ${name}.${material} COMMAND "${tool}" check "${store}" ${material})
         set_tests_properties(${name}.${material} PROPERTIES SKIP_RETURN_CODE 77 LABELS ${name})
     endforeach()
-    set_property(DIRECTORY APPEND PROPERTY ADDITIONAL_CLEAN_FILES "${store}/dtm" "${store}/wdl" "${store}/log" "${store}/.snakemake")
+    set_property(DIRECTORY APPEND PROPERTY ADDITIONAL_CLEAN_FILES "${store}/dtm" "${store}/wdl" "${store}/log" "${store}/full" "${store}/.snakemake")
 
     # the default target: every database of the project, one after another (each on the whole machine)
     get_property(names GLOBAL PROPERTY EGDB_DATABASES)
@@ -172,9 +187,9 @@ function(_egdb_all)
 endfunction()
 
 # the matrix: one database per rules x objective x board, each named after its toolchain; the other arguments as
-# egdb_database's (PIECES, GRANULARITY, POLICY, VER)
+# egdb_database's (PIECES, GRANULARITY, POLICY, VER, FULL)
 function(egdb_databases)
-    set(options PIECES GRANULARITY POLICY VER)
+    set(options PIECES GRANULARITY POLICY VER FULL)
     cmake_parse_arguments(PARSE_ARGV 0 arg "" "${options}" "RULES;OBJECTIVES;BOARDS")
     if(arg_UNPARSED_ARGUMENTS)
         message(FATAL_ERROR "egdb_databases: unknown arguments ${arg_UNPARSED_ARGUMENTS}")

@@ -39,7 +39,12 @@
 # Both probe files are RePair grammars over 4 KiB pages (syzygy_layouts/); the positions whose side to move has a
 # capture are left out (the lookup takes the best of the captures). The full files are the files between the jobs: a
 # gen needs the full files of the materials its moves lead into and their vers' markers; a ver needs its material's
-# .dtm, .wdl and full file and the same inputs. A store built before the full files gets them with `<engine> full`.
+# .dtm, .wdl and full file and the same inputs.
+# A finished material (full=1: its probe files there, its ver passed, and its full file gone, removed as temp or never
+# written, as in a store built with full=0) has no jobs: its files are the inputs of the others, as any source file. So
+# a finished store, whichever way it was built, has nothing to do. Only a material still to build that leads into it
+# needs its full file again; rule full_<m> (`<engine> full`, with EGDB_FULL=0) writes it then from the final files, as
+# temp, as the gen would have.
 #
 # Memory (synthesis 7.3): the engine's `configure` gives every material's need (plan_dir=<dir>: read from the
 # configure-<granularity>.tsv files a database project's configure step wrote there, else asked of the engine); each gen
@@ -280,8 +285,28 @@ def logged(cmd):
 # one gen rule and one ver rule per material: Snakemake (8.30) accepts only constant priorities, so each material gets
 # its own rules with its claim and its critical-path priority. A ver has its gen's priority, so that it runs as soon as
 # the probe files are there
+def finished(n):
+    # full=1: m's probe files there, its ver passed and its full file gone (see the header): no jobs. At parse time
+    return (FULL and os.path.exists(ver_done(n)) and os.path.exists(dtm_file(n)) and os.path.exists(wdl_file(n))
+            and not os.path.exists(full_file(n)))
+
+
 for _m in MATERIALS:
     _n = name(_m)
+    if finished(_n):
+        # its full file, from its final files and those of the materials it leads into (only when a material still to
+        # build needs it)
+        rule:
+            name: f'full_{_n}'
+            input: [dtm_file(_n), wdl_file(_n), ver_done(_n)] + [dtm_file(name(d)) for d in deps(_m)]
+            output: temp(full_file(_n))
+            log: f'{D}/log/gen/{_n}.full.log'
+            resources: mem_mb=claim_mb(PLAN[_n], MEM)
+            priority: PRIO[_n]
+            threads: sched(_n)[0]
+            params: m=args(_n), flat_mb=claim_mb(PLAN[_n], MEM) // 2       # the inputs decoded in memory: half the claim
+            shell: logged('EGDB_FULL=0 EGDB_FLAT_MB={params.flat_mb} {ENGINE} full {D} {params.m} threads={threads}')
+        continue
     rule:
         name: f'gen_{_n}'
         input: inputs(_m)

@@ -51,6 +51,11 @@ and `ver_<m>`, interleaved: a material's ver is scheduled as soon as its probe f
   materials) through the Snakefile gives probe files equal byte for byte to those of the earlier pipeline. A store
   built without full files gets them from its probe files with `<toolchain>-tbgen full <dir> wp bp wm bm` (slow: it resolves every
   capture position through its captures).
+* **A finished material has no jobs**: once its ver has passed and its full file is gone (removed as temp, or never
+  written, as in a store built with `full=0`), its probe files are inputs like any source file, so a finished store has
+  nothing to do whichever pipeline built it. A material still to build that leads into it (a store taken to more
+  pieces) gets its full file back from rule `full_<m>`, the `full` command above, run only then and removed again once
+  read.
 
 A store is `<data>/<rules>/<board>` (e.g. `data/international/6x6`), flat:
 

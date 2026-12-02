@@ -181,6 +181,12 @@ egdb_toolchain(international standard 6x5 6 5)
 # more than 64 squares (bitboards of two blocks): Canadian draughts' 12x12 board with the international rules
 egdb_toolchain(international standard 12x12 12 12 BOARD tabula::draughts::canadian)
 
+# The default build is the toolchain: the tbgen and tbver above, nothing else. The research programs are built on
+# request, one by one (--target egdb_6x6) or together (--target research)
+set(EGDB_RESEARCH egdb egdb_fast bench_index_6x6 egdb_6x6 egdb_6x6_checkers thompson86 egdb_8x8_checkers egdb_10x10)
+set_target_properties(${EGDB_RESEARCH} PROPERTIES EXCLUDE_FROM_ALL ON)
+add_custom_target(research DEPENDS ${EGDB_RESEARCH})
+
 # the package a database project finds (find_package(egdb HINTS <project>/toolchain)): egdb_databases() and the list of
 # toolchains in this install, the Snakefile beside it, and the commit the tools were built from (a store records it)
 get_property(EGDB_BUILT_TOOLCHAINS GLOBAL PROPERTY EGDB_BUILT_TOOLCHAINS)

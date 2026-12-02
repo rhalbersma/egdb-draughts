@@ -11,15 +11,22 @@
 # 12-06-06-03-03); inside, a tuple (wm, wk, bm, bk) with kings.
 #
 # Layout A, dtm. As Ronald's rtbgen and rtbver, two programs, here two jobs per material in one run, interleaved:
-#   gen_<m>    tbgen: m solved in memory, the materials m leads into read from their .dtm files; then m's two probe
-#              files, written once from the values in memory. No checks inside, no other files
-#   ver_<m>    tbver (a program of its own, config ver_engine; default: the engine's name with gen replaced by ver): m
-#              rebuilt from its .dtm file, the other materials read from their .dtm files; every position against its
-#              moves, and the .wdl against the .dtm. It runs once m's probe files exist, scheduled like any job, with
-#              the memory and threads of m's gen. ver=0 skips it
+#   gen_<m>    tbgen: m solved in memory, the materials m leads into read from their full files (one read per lookup),
+#              once their vers have passed; then m's two probe files and its full file, written once from the values in
+#              memory. No checks inside
+#   ver_<m>    tbver (a program of its own, config ver_engine; default: the engine's name with gen replaced by ver): m's
+#              full file, every position (the capture positions too) against its moves, read from the full files of
+#              the materials m leads into and from m's own; then the probe files against the full file at every
+#              position without a capture (.dtm the depth, .wdl the outcome). It runs once m's files exist, scheduled
+#              like any job, with the memory and threads of m's gen. full=0: the gens read the .dtm files (a capture
+#              position resolved through its captures) and ver rebuilds m from its .dtm file; ver=0 (only with full=0)
+#              skips it
 # The tree of a store, dir=<data>/<rules>/<board> (e.g. data/international/6x6), flat:
 #   dtm/<name>.dtm                  the dtm of each side to move (0 a draw, else 1 + plies; the class from the parity)
 #   wdl/<name>.wdl                  the outcome of each side to move, from the same values
+#   full/<name>.full                intermediate (full=1): every position, the capture positions too, in the .dtm's
+#                                   format; removed (Snakemake temp) once m's ver and the gens and vers of every
+#                                   material that reads it are done (--notemp keeps them)
 #   log/gen/<name>.log              the gen job's log (and with stats=1 <name>.stats)
 #   log/ver/<name>.log, <name>.ok   the ver job's log, and its marker once the probe files passed
 #   log/gen/<name>.fail             a failed job: the date and time, the exit status and the last lines of its log;
@@ -28,9 +35,9 @@
 # the materials that read them are not built. Run with --keep-going to build every material that does not depend on
 # a failed one.
 # Both probe files are RePair grammars over 4 KiB pages (syzygy_layouts/); the positions whose side to move has a
-# capture are left out (the lookup takes the best of the captures). Nothing else is written: there are no files between
-# the gen jobs other than the probe files. A gen needs the .dtm files of the materials its moves lead into; a ver needs
-# its material's .dtm and .wdl and the same .dtm files.
+# capture are left out (the lookup takes the best of the captures). The full files are the files between the jobs: a
+# gen needs the full files of the materials its moves lead into and their vers' markers; a ver needs its material's
+# .dtm, .wdl and full file and the same inputs. A store built before the full files gets them with `<engine> full`.
 #
 # Memory (synthesis 7.3): the engine's `plan` gives every material's need; each gen claims its rung-0 need, or the
 # whole budget if that does not fit (the build then writes its depths to group files, rung 1, with sink=auto). Pass the
@@ -58,6 +65,13 @@ import os
 ENGINE = config.get('engine', 'build/itbgen')
 VER_ENGINE = config.get('ver_engine', os.path.join(os.path.dirname(ENGINE), os.path.basename(ENGINE).replace('gen', 'ver')))
 VER = str(config.get('ver', 1)) not in ('0', 'false', 'False')       # tbver after every gen
+# full=1 (default): the full files (see below). A gen builds only on verified files: it reads the full files of the
+# materials its moves lead into, once their vers have passed. full=0: the gens read the final .dtm files, resolving a
+# capture position through its captures (much slower), and do not wait for the vers
+FULL = str(config.get('full', 1)) not in ('0', 'false', 'False')
+if FULL and not VER:
+    raise ValueError('full=1 builds only on verified full files: ver=0 needs full=0')
+os.environ['EGDB_FULL'] = '1' if FULL else '0'          # the engines' plan, build and tbver (the jobs inherit it)
 BASE = config.get('dir', 'data/international/6x6')   # <data>/<rules>/<board>
 # pieces=12: every material of at most 12 pieces; pieces=6v6: at most 6 pieces against at most 6 (a game that starts
 # with 6 men a side never leaves it). The engine's lists (plan, checkall) take the same word
@@ -84,6 +98,9 @@ STATS = 'stats' if str(config.get('stats', 0)) not in ('0', 'false', 'False') el
 # none: without one, every material is built in both colours)
 _board = subprocess.run([ENGINE, 'board'], capture_output=True, text=True, check=True).stdout.split()
 MIRROR = 'mirror=none' not in _board
+# the objective (`<engine> board` says which): breakthrough ends the game at the first promotion, so only the materials
+# of men exist and a promotion leads into none
+BREAKTHROUGH = 'objective=breakthrough' in _board
 
 
 def in_run(m):
@@ -104,7 +121,8 @@ def canonical(m):
 MATERIALS = [(wm, wk, bm, bk)
              for wm in range(N + 1) for wk in range(N + 1 - wm) for bm in range(N + 1 - wm - wk)
              for bk in range(N + 1 - wm - wk - bm)
-             if 0 < wm + wk and 0 < bm + bk and in_run((wm, wk, bm, bk)) and stored((wm, wk, bm, bk))]
+             if 0 < wm + wk and 0 < bm + bk and in_run((wm, wk, bm, bk)) and stored((wm, wk, bm, bk))
+             and not (BREAKTHROUGH and wk + bk > 0)]
 
 
 def name(m):                                                           # (wm, wk, bm, bk) -> np-wp-bp-wm-bm
@@ -136,6 +154,8 @@ def deps(m):
             if 0 < i + j < wm + wk:
                 out.add((wm - i, wk - j, bm, bk))
                 if bm > 0: out.add((wm - i, wk - j, bm - 1, bk + 1))
+    if BREAKTHROUGH:
+        out = {d for d in out if d[1] == 0 and d[3] == 0}               # a promotion ends the game: no material with a king
     return sorted({canonical(d) for d in out} - {m})
 
 
@@ -148,9 +168,15 @@ def wdl_file(n):
     return f'{D}/wdl/{n}.wdl'
 
 
+def full_file(n):
+    return f'{D}/full/{n}.full'
+
+
 def inputs(m):
-    # the .dtm files of the materials m leads into (each of those needed its own, so every material a lookup can
-    # reach is there)
+    # full=1: the full files of the materials m leads into, and their vers' markers (a gen builds only on verified
+    # files). full=0: their .dtm files (each of those needed its own, so every material a lookup can reach is there)
+    if FULL:
+        return [full_file(name(d)) for d in deps(m)] + [ver_done(name(d)) for d in deps(m)]
     return [dtm_file(name(d)) for d in deps(m)]
 
 
@@ -253,7 +279,7 @@ for _m in MATERIALS:
     rule:
         name: f'gen_{_n}'
         input: inputs(_m)
-        output: dtm_file(_n), wdl_file(_n)
+        output: [dtm_file(_n), wdl_file(_n)] + ([temp(full_file(_n))] if FULL else [])
         log: f'{D}/log/gen/{_n}.log'
         resources: mem_mb=claim_mb(PLAN[_n], MEM)
         priority: PRIO[_n]
@@ -263,7 +289,7 @@ for _m in MATERIALS:
     if VER:
         rule:
             name: f'ver_{_n}'
-            input: dtm_file(_n), wdl_file(_n), inputs(_m)
+            input: [dtm_file(_n), wdl_file(_n)] + ([full_file(_n)] if FULL else []) + inputs(_m)
             output: ver_done(_n)
             log: f'{D}/log/ver/{_n}.log'
             resources: mem_mb=claim_mb(PLAN[_n], MEM)

@@ -26,14 +26,27 @@ As Ronald's `rtbgen` and `rtbver`, two programs; the Snakefile runs both in one 
 and `ver_<m>`, interleaved: a material's ver is scheduled as soon as its probe files exist, next to the other gens.
 
 * **`tbgen`** (`itbgen`, `ctbgen`) builds one material per call, in the order of captures and promotions. It solves
-  the material in memory, reading the materials its moves lead into from their `.dtm` probe files (pass 0 and the
-  exits), and at the end writes, from the values still in memory, its two **probe files**, which the search reads. No
-  checks inside, and no other files.
-* **`tbver`** (`itbver`, `ctbver`, built from the same source with `-DEGDB_TBVER=1`) verifies one material's probe
-  files (`ver=0` skips it): it rebuilds the material's values from its own `.dtm` file, reading the other materials
-  from their `.dtm` files, checks every position of both sides against its moves, and checks that the `.wdl` file
-  holds the outcome of the `.dtm` value at every stored position. A table of distances that agrees with every move is
-  the table: a draw stored as a win, or a win one ply too long, contradicts some position's moves.
+  the material in memory, reading the materials its moves lead into from their **full files** (pass 0 and the exits:
+  one read per lookup), and at the end writes, from the values still in memory, its own full file and then its two
+  **probe files**, which the search reads: one grammar at a time (the full file a side at a time, then the `.dtm` and
+  `.wdl` of each side), so the write needs no more memory than the probe files alone. No checks inside.
+* **`tbver`** (`itbver`, `ctbver`, built from the same source with `-DEGDB_TBVER=1`) verifies one material in two
+  steps. First its full file: every position of both sides, the capture positions too, against its moves, read from
+  the full files of the materials it leads into and from its own. A table of distances that agrees with every move is
+  the table: a draw stored as a win, or a win one ply too long, contradicts some position's moves. Then the probe
+  files against the full file, at every position without a capture: the `.dtm` holds its depth and the `.wdl` its
+  outcome. That is a comparison, no moves: the search resolves a capture position through its captures, into smaller
+  materials whose probe files equal their full files in the same way, so by induction it finds the full file's value.
+* **A gen builds only on verified files**: it waits for the vers of the materials its moves lead into. A full file is
+  intermediate: the Snakefile (Snakemake `temp`) removes it once the material's own ver and the gens and vers of every
+  material that reads it are done (`--notemp` keeps them). `full=0` (or `EGDB_FULL=0` for the programs) gives the
+  earlier pipeline: the gens read the `.dtm` files, resolving a capture position through its captures, recursively,
+  and ver rebuilds the material from its `.dtm` file; `ver=0` skips ver, only with `full=0`.
+* Measured on `10-05-05-00-05` and `11-05-06-00-06` (3 threads): gen + ver 40 s and 53 s with the `.dtm` files,
+  12 s and 13 s with the full files (pass 0 11 to 16 times faster, ver about 10 times); a fresh 4v4 store (105
+  materials) through the Snakefile gives probe files equal byte for byte to those of the earlier pipeline. A store
+  built without full files gets them from its probe files with `itbgen full <dir> wp bp wm bm` (slow: it resolves every
+  capture position through its captures).
 
 A store is `<data>/<rules>/<board>` (e.g. `data/international/6x6`), flat:
 
@@ -41,13 +54,14 @@ A store is `<data>/<rules>/<board>` (e.g. `data/international/6x6`), flat:
 |---|---|
 | `dtm/<name>.dtm` | the dtm of each side to move: the result |
 | `wdl/<name>.wdl` | the outcome of each side to move, from the same values |
-| `log/gen/<name>.log` | the gen job's log, and with `stats=1` its `<name>.stats` |
+| `full/<name>.full` | intermediate: the depth index of every position, the capture positions too (the `.dtm`'s format, the tag `<rules> <board> full`); removed once every job that reads it is done |
+| `log/gen/<name>.log` | the gen job's log, and with `stats=1` its `<name>.stats`. A line per pass: pass 0 per side to move (the exits), then a sweep per ply with the depths it decides (`4/5`: the side to move's losses in 4 plies, the other side's wins in 5), `N/A` for the last ones, which only close the solve; the `done` line with the number of passes and the deepest value; a line per sub-table written (full, `.dtm`, `.wdl`, each White then Black to move; its bytes, bits per position and positions per byte, the capture positions counted) and one for the files |
 | `log/ver/<name>.log`, `<name>.ok` | the ver job's log, and its marker once the probe files passed |
 
 A material is named `<np>-<wp>-<bp>-<wm>-<bm>` (pieces, white pieces, black pieces, white men, black men, two digits
-each), e.g. `dtm/12-06-06-03-03.dtm`. Nothing else is written: no files pass between the jobs other than the probe
-files. A gen needs the `.dtm` files of the materials its moves lead into (and those need theirs, so every material a
-lookup can reach is there); a ver needs its material's `.dtm` and `.wdl` and the same `.dtm` files.
+each), e.g. `dtm/12-06-06-03-03.dtm`. The full files are the files between the jobs: a gen needs the full files of the
+materials its moves lead into and their vers' `.ok` markers; a ver needs its material's `.dtm`, `.wdl` and full file
+and the same inputs. Nothing else is written.
 
 **The probe files.** Both are in the file format of [`syzygy_layouts`](../syzygy_layouts/): a RePair grammar over 4 KiB pages,
 12-bit symbols, Huffman codes on the pages of the `.dtm` and fixed 12-bit codes on those of the `.wdl`, one sub-table

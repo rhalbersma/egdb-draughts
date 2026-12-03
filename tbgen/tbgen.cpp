@@ -116,6 +116,7 @@ template<class T> using FlatSet = std::flat_set<T>;
 template<class T> using FlatSet = boost::container::flat_set<T>;
 #define EGDB_SORTED_UNIQUE boost::container::ordered_unique_range
 #endif
+#include <semaphore>
 #include <thread>
 #include <tuple>
 
@@ -3021,13 +3022,16 @@ void write_stats(std::string const& dir, Material c, MatIndex const& mi, DepthSi
         }
 }
 
-// the files of a material (below): their sub-tables, a RePair grammar per file and side to move, built one at a time,
-// then the files packed from them at once
+// the files of a material (below): their sub-tables, a RePair grammar per file and side to move, built side by side as
+// far as the memory claim allows (writers; 1: one at a time), then the files packed from them at once
 struct SubTables {
         std::array<std::vector<sl::Packed>, 3> t;               // the full file, the .dtm, the .wdl: per side to move (empty: not written)
         std::uint64_t left_out = 0;                             // the capture positions the .dtm and .wdl leave out (both sides)
         int disk_passes = 0;                                    // RePair passes on disk (a sequence beyond ram_symbols)
         std::uint64_t disk_bytes = 0;
+        // the grammar builds that may run side by side (each a thread holding a slot); null: one at a time, in turn
+        std::counting_semaphore<64>* writers = nullptr;
+        std::mutex mx;                                          // the disk counts
 };
 struct FileBytes { std::array<std::uint64_t, 3> bytes{}; };    // as SubTables::t
 void write_log_head();
@@ -3042,6 +3046,25 @@ void flatten_inputs(Material c, ExecutionPolicy const& policy);
 
 // the peak resident set from now on (Linux: clear_refs 5 resets the high-water mark)
 void reset_peak_rss() { std::ofstream("/proc/self/clear_refs") << "5"; }
+
+// the resident set now, in bytes (Linux: /proc/self/statm, its second field in pages)
+std::uint64_t rss_bytes()
+{
+        std::uint64_t pages = 0, resident = 0;
+        std::ifstream("/proc/self/statm") >> pages >> resident;
+        return resident * std::uint64_t(::sysconf(_SC_PAGESIZE));
+}
+
+// the sub-tables' grammar builds that fit side by side: n of them (the files' sub-tables, both sides to move), each
+// RePair's tables (96 MB), its sequence (2 bytes per position) and its pages (at most a byte per position), in what is
+// left of the claim (claim_mb, 0: none) beside the resident set now. At least 1. EGDB_WRITERS=k: k (at most n)
+int writers_that_fit(std::uint64_t claim_mb, std::uint64_t rss, std::uint64_t slots, int n)
+{
+        if (char const* e = std::getenv("EGDB_WRITERS")) return std::clamp(std::atoi(e), 1, n);
+        if (claim_mb == 0) return n;
+        std::uint64_t const claim = claim_mb << 20, build = (std::uint64_t(96) << 20) + 3 * slots;
+        return int(std::clamp<std::uint64_t>(claim > rss ? (claim - rss) / build : 0, 1, std::uint64_t(n)));
+}
 
 // gen of material c: its values in memory (the 8-bit sink; group files at rung 1), the materials its moves lead into
 // read from their .dtm files, then its two probe files from the values in memory. No files besides the probe files
@@ -3115,18 +3138,32 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         reset_peak_rss();
         // the claim covers rung 0, which counts the grammar build in memory; a smaller claim leaves fewer symbols
         std::uint64_t ram_symbols = ~std::uint64_t(0);
-        if (g_mem_mb != 0) {
+        // the sub-tables side by side, as many as fit in the claim beside what is resident now (each in memory then);
+        // else one at a time, so that the write needs the memory of one grammar build: the full file's (for the gens
+        // and vers that read c, and c's own ver) White then Black to move, then the .dtm's, then the .wdl's. Then the
+        // files. A line each in the log, as each sub-table is done
+        int const n_sub = (g_full ? 3 : 2) * sides(c), writers = writers_that_fit(g_mem_mb, rss_bytes(), mi.size, n_sub);
+        if (writers == 1 && g_mem_mb != 0) {
                 std::uint64_t const need = memory_need(c).rung0, claim = g_mem_mb << 20, seq = 2 * mi.size;
                 if (need > claim) ram_symbols = std::max<std::uint64_t>(claim + seq > need ? (claim + seq - need) / 2 : 0, std::uint64_t(1) << 20);
         }
-        // the sub-tables one at a time, so that the write needs the memory of one grammar build: the full file's (for the
-        // gens and vers that read c, and c's own ver) White then Black to move, then the .dtm's, then the .wdl's; then
-        // the files. A line each in the log
         auto const value = [&](int s, std::uint64_t i) { return sink->at(s, i); };
         SubTables st;
+        std::printf("%s writing: %d of %d sub-tables side by side (claim %s MB, resident %s MB)\n", rtb::date_time().c_str(), writers, n_sub,
+                    g_mem_mb ? thousands(g_mem_mb).c_str() : "none", thousands(rss_bytes() >> 20).c_str());
         write_log_head();
-        if (g_full) full_sub_tables(dir, c, value, ram_symbols, st);
-        probe_sub_tables(dir, c, value, ram_symbols, policy, st);
+        if (writers > 1) {
+                std::counting_semaphore<64> slots(writers);
+                st.writers = &slots;
+                std::jthread full;                              // the full file's sub-tables beside the probe files'
+                if (g_full) full = std::jthread([&] { full_sub_tables(dir, c, value, ram_symbols, st); });
+                probe_sub_tables(dir, c, value, ram_symbols, policy, st);
+                if (full.joinable()) full.join();
+                st.writers = nullptr;
+        } else {
+                if (g_full) full_sub_tables(dir, c, value, ram_symbols, st);
+                probe_sub_tables(dir, c, value, ram_symbols, policy, st);
+        }
         FileBytes const fb = write_files(dir, c, st);
         double const t_write = seconds_since(tw);
         std::uint64_t const peak_write = peak_rss_mb();
@@ -3420,13 +3457,20 @@ void sub_table(std::string const& dir, Material c, int k, int s, rpvf::Source16 
                std::uint64_t ram_symbols, SubTables& out)
 {
         std::uint64_t const size = mat_index(c).size;
-        std::string const spill = probe_path(dir, c, file_kind[k]) + ".repair";        // a pass on disk only if the sequence does not fit ram_symbols
+        // a pass on disk only if the sequence does not fit ram_symbols
+        std::string const spill = probe_path(dir, c, file_kind[k]) + (s ? ".B" : ".W") + ".repair";
+        if (out.writers) out.writers->acquire();
         auto const t = std::chrono::steady_clock::now();
         rpvf::WideStats st;
-        sl::Packed const& p = out.t[std::size_t(k)].emplace_back(pg_build(source, size, value, k != 2, probe_name(c), ram_symbols, spill, st));
+        sl::Packed& p = out.t[std::size_t(k)][std::size_t(s)];          // its slot (sub_tables_of: one per side to move)
+        p = pg_build(source, size, value, k != 2, probe_name(c), ram_symbols, spill, st);
         double const sec = seconds_since(t);
-        out.disk_passes += st.disk_passes;
-        out.disk_bytes += st.disk_bytes;
+        if (out.writers) out.writers->release();
+        {
+                std::lock_guard const lock(out.mx);
+                out.disk_passes += st.disk_passes;
+                out.disk_bytes += st.disk_bytes;
+        }
         std::uint64_t const bytes = p.dat.size() + p.gra.size() + p.huf.size() + 8 * (p.pri.size() + p.top.size());
         std::string const disk = st.disk_passes ? "  (RePair on disk: " + std::to_string(st.disk_passes) + " passes, " + thousands(st.disk_bytes) + " bytes)" : "";
         std::printf("%s %5s %4s %15s %15s %6zu %15s %8.3f %9s %10.3f %13s%s\n", rtb::date_time().c_str(), file_kind[k], s ? "B" : "W", thousands(size).c_str(),
@@ -3434,6 +3478,18 @@ void sub_table(std::string const& dir, Material c, int k, int s, rpvf::Source16 
                     per_byte(size, bytes).c_str(), sec,
                     thousands(std::uint64_t(double(size) / std::max(sec, 1e-6))).c_str(), disk.c_str());
         std::fflush(stdout);
+}
+
+// the sub-tables of file k for both sides to move: build(s) for side s, in turn, or as threads when out.writers (each
+// waiting for a slot there). Their slots are made first, so that each build fills its own
+template<class Build>
+void sub_tables_of(Material c, int k, SubTables& out, Build const& build)
+{
+        int const ns = sides(c);
+        out.t[std::size_t(k)].resize(std::size_t(ns));
+        if (!out.writers) { for (int s = 0; s < ns; ++s) build(s); return; }
+        std::vector<std::jthread> threads;
+        for (int s = 0; s < ns; ++s) threads.emplace_back([&build, s] { build(s); });
 }
 
 // The sub-tables of the probe files of material c from its values: value(s, i), the value of slot i with side s to move;
@@ -3497,8 +3553,10 @@ void probe_sub_tables(std::string const& dir, Material c, Value const& value, st
         };
         auto const dterm = [&](std::uint16_t v) { return drank[std::size_t(to_depth(Metric::dtm, v))]; };
         auto const wterm = [&](std::uint16_t v) { return wrank[wdl_of(v)]; };
-        for (int s = 0; s < ns; ++s) sub_table(dir, c, 1, s, source(s, dterm), left[std::size_t(s)].load(), dval, ram_symbols, out);
-        for (int s = 0; s < ns; ++s) sub_table(dir, c, 2, s, source(s, wterm), left[std::size_t(s)].load(), wval, ram_symbols, out);
+        // the .dtm's and the .wdl's (side by side: all four at once, as the slots allow)
+        std::jthread dtm([&] { sub_tables_of(c, 1, out, [&](int s) { sub_table(dir, c, 1, s, source(s, dterm), left[std::size_t(s)].load(), dval, ram_symbols, out); }); });
+        if (!out.writers) dtm.join();
+        sub_tables_of(c, 2, out, [&](int s) { sub_table(dir, c, 2, s, source(s, wterm), left[std::size_t(s)].load(), wval, ram_symbols, out); });
 }
 
 // the sub-tables of the full file of material c, full/<name>.full: the depth index of every slot, the capture
@@ -3517,7 +3575,7 @@ void full_sub_tables(std::string const& dir, Material c, Value const& value, std
                 }
         std::vector<std::uint16_t> dval, drank(4096, 0);
         for (unsigned d = 0; d < 4096; ++d) if (seen[d]) { drank[d] = std::uint16_t(dval.size()); dval.push_back(std::uint16_t(d)); }
-        for (int s = 0; s < ns; ++s) {
+        sub_tables_of(c, 0, out, [&](int s) {
                 auto const source = [&, s](rpvf::Feed16 const& feed) {
                         std::vector<std::uint16_t> buf;
                         buf.reserve(1 << 16);
@@ -3528,7 +3586,7 @@ void full_sub_tables(std::string const& dir, Material c, Value const& value, std
                         if (!buf.empty()) feed(buf.data(), buf.size());
                 };
                 sub_table(dir, c, 0, s, source, 0, dval, ram_symbols, out);
-        }
+        });
 }
 
 // the files of material c from their sub-tables (those built): each the sub-tables concatenated (syzygy_layouts' pack),

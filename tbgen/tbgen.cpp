@@ -2958,6 +2958,11 @@ MemoryNeed memory_need(Material c)
         std::uint64_t const inputs = input_bytes(c);
         std::uint64_t const sink_bytes = (g_byte_sink ? 2 * mi.size : 4 * mi.size) / (one && g_byte_sink ? 2 : 1);   // the sides it holds
         m.rung0 = FIXED_BYTES + m.meta(false) + inputs + sink_bytes + std::max(transient, writing);
+        // the same with every sub-table of the files written side by side (writers_that_fit): a grammar build each
+        // (RePair's tables, the sequence, the pages), the don't-care bits once. A gen claims it when it fits the budget
+        int const n_sub = (g_full ? 3 : 2) * sides(c);
+        std::uint64_t const writing_all = std::uint64_t(n_sub) * ((std::uint64_t(96) << 20) + 3 * mi.size) + std::uint64_t(sides(c)) * mi.size / 8;
+        m.rung0_write = FIXED_BYTES + m.meta(false) + inputs + sink_bytes + std::max(transient, writing_all);
         m.rung1 = FIXED_BYTES + m.meta(true) + inputs + 2 * T + 2 * m.positions + std::max(transient, writing);
         return m;
 }
@@ -2967,8 +2972,10 @@ bool g_write_stats = false;                                     // the build opt
 // The stats file (build option stats), log/gen/<name>.stats: per side to move, the
 // legal positions won and lost in every number of plies (exact), the draws, and the longest win and loss with a
 // position (as rtbgen --stats). One pass over the sink in parallel blocks, before the files are closed.
-template<class ExecutionPolicy>
-void write_stats(std::string const& dir, Material c, MatIndex const& mi, DepthSink<std::uint16_t> const& sink, ExecutionPolicy const& policy)
+// value(side, slot): the value of every slot of both sides to move (a one-sided material: Black to move the mirror
+// images); from the values in memory at the end of a gen, or after the fact from the final files (command stats)
+template<class Value, class ExecutionPolicy>
+void write_stats(std::string const& dir, Material c, MatIndex const& mi, Value const& value, ExecutionPolicy const& policy)
 {
         constexpr int MAXP = 4096;
         struct Side {
@@ -2987,7 +2994,7 @@ void write_stats(std::string const& dir, Material c, MatIndex const& mi, DepthSi
                         std::uint64_t d = 0, sw = 0, sl = 0;
                         int lw = -1, ll = -1;
                         for (std::uint64_t j = a; j < b; ++j) {
-                                std::uint16_t const v = sink.at(side, j);
+                                std::uint16_t const v = value(side, j);
                                 if (v == 0) { ++d; continue; }                                  // a draw
                                 int const n = std::min(plies(v), MAXP - 1);
                                 auto& h = is_win(v) ? w : l;
@@ -3131,7 +3138,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
                         losses[side].fetch_add(nl, std::memory_order_relaxed);
                         for (int cur = longest.load(); lg > cur && !longest.compare_exchange_weak(cur, lg);) {}
                 });
-        if (g_write_stats) write_stats(dir, c, mi, *sink, policy);
+        if (g_write_stats) write_stats(dir, c, mi, [&](int s, std::uint64_t i) { return sink->at(s, i); }, policy);
         // the probe files, from the values in memory (as rtbgen compresses its tables before it exits). The grammar is
         // built in memory while the sequence fits what is left of the claim (no claim: always)
         auto const tw = std::chrono::steady_clock::now();
@@ -3222,13 +3229,13 @@ void print_plan(std::vector<Material> const& mats)
         for (Material const c : mats)
                 for (Material const m : successors_of(c))
                         if (in.contains(m)) { reads[c].push_back(m); readers[m].push_back(c); }
-        constexpr std::size_t K = 9;
-        std::array<std::string, K> const head{ "material", "per_side", "positions", "groups", "max_group", "rung0_mb", "rung1_mb", "reads", "read_by" };
+        constexpr std::size_t K = 10;
+        std::array<std::string, K> const head{ "material", "per_side", "positions", "groups", "max_group", "rung0_mb", "rung1_mb", "reads", "read_by", "write_mb" };
         std::vector<std::pair<std::string, std::array<std::uint64_t, K - 1>>> rows;
         std::uint64_t total = 0, n_one = 0;
         for (Material const c : mats) {
                 MemoryNeed const m = memory_need(c);
-                rows.push_back({ probe_name(c), { m.slots, m.positions, m.groups, m.max_group, to_mb(m.rung0), to_mb(m.rung1), reads[c].size(), readers[c].size() } });
+                rows.push_back({ probe_name(c), { m.slots, m.positions, m.groups, m.max_group, to_mb(m.rung0), to_mb(m.rung1), reads[c].size(), readers[c].size(), to_mb(m.rung0_write) } });
                 total += std::uint64_t(sides(c)) * mat_index(c).size;
                 n_one += one_sided(c);
         }
@@ -4086,11 +4093,13 @@ bool probe_positions(std::string const& dir, std::vector<std::string> fens)
 // full <dir> wp bp wm bm: the full file of a finished material from its final files (to give a store built without them
 // its full files): the stored values, and each capture position the
 // best of its captures (the search's lookup, through the other materials' .dtm files)
+// the values of every slot of a finished material from its final files (for the commands full and stats): the .dtm's
+// stored values, and each capture position the best of its captures, through the other materials' .dtm files (decoded
+// in memory, flatten_inputs). val: per side to move (a one-sided material: White to move only)
 template<class ExecutionPolicy>
-bool write_full(std::string const& dir, Material c, ExecutionPolicy const& policy)
+bool final_values(std::string const& dir, Material c, ExecutionPolicy const& policy, std::array<std::vector<std::uint16_t>, 2>& val)
 {
-        if (g_full) { std::cerr << "full: from the .dtm files, not with EGDB_FULL=1" << std::endl; return false; }
-        auto const t0 = std::chrono::steady_clock::now();
+        if (g_full) { std::cerr << "from the .dtm files, not with EGDB_FULL=1" << std::endl; return false; }
         g_dir = dir;
         MatIndex const& mi = mat_index(c);
         open_inputs(dir, c);
@@ -4098,7 +4107,6 @@ bool write_full(std::string const& dir, Material c, ExecutionPolicy const& polic
         std::string why;
         if (!open_probe_file(dir, c, "dtm", &why)) { std::cerr << why << std::endl; return false; }
         int const ns = sides(c);
-        std::array<std::vector<std::uint16_t>, 2> val;
         for (int s = 0; s < ns; ++s) {
                 std::vector<std::uint16_t> d;
                 if (!decode_sub_table(probe_table(c, 0, s), mi.size, d, &why)) { std::cerr << probe_name(c) << ": " << why << std::endl; return false; }
@@ -4111,6 +4119,15 @@ bool write_full(std::string const& dir, Material c, ExecutionPolicy const& polic
                         }
                 });
         }
+        return true;
+}
+
+template<class ExecutionPolicy>
+bool write_full(std::string const& dir, Material c, ExecutionPolicy const& policy)
+{
+        auto const t0 = std::chrono::steady_clock::now();
+        std::array<std::vector<std::uint16_t>, 2> val;
+        if (!final_values(dir, c, policy, val)) return false;
         g_frozen = true;
         SubTables st;
         write_log_head();
@@ -4122,6 +4139,21 @@ bool write_full(std::string const& dir, Material c, ExecutionPolicy const& polic
         return true;
 }
 
+// stats <dir> wp bp wm bm: the stats file of a finished material (log/gen/<name>.stats, as the build option stats
+// writes it) from its final files, after the fact
+template<class ExecutionPolicy>
+bool stats_after(std::string const& dir, Material c, ExecutionPolicy const& policy)
+{
+        auto const t0 = std::chrono::steady_clock::now();
+        std::array<std::vector<std::uint16_t>, 2> val;
+        if (!final_values(dir, c, policy, val)) return false;
+        MatIndex const& mi = mat_index(c);
+        bool const one = sides(c) == 1;
+        write_stats(dir, c, mi, [&](int s, std::uint64_t i) { return one && s == 1 ? val[0][mirror_index(mi, i)] : val[std::size_t(s)][i]; }, policy);
+        std::cout << "stats " << probe_name(c) << ": " << dir << "/log/gen/" << probe_name(c) << ".stats, " << duration(seconds_since(t0)) << ", peak RSS "
+                  << thousands(peak_rss_mb()) << " MB" << std::endl;
+        return true;
+}
 } // namespace
 
 int main(int argc, char* argv[])
@@ -4233,8 +4265,14 @@ int main(int argc, char* argv[])
                 if (a.size() == 7 && a[6].starts_with("threads=")) { g_threads = std::max(1, std::stoi(a[6].substr(8))); limit.emplace(oneapi::tbb::global_control::max_allowed_parallelism, g_threads); }
                 return write_full(a[1], c, std::execution::par) ? 0 : 1;
         }
+        if ((a.size() == 6 || a.size() == 7) && a[0] == "stats") {   // stats <dir> wp bp wm bm [threads=N]: log/gen/<name>.stats from the final files
+                Material const c = mat_at(2);
+                std::optional<oneapi::tbb::global_control> limit;
+                if (a.size() == 7 && a[6].starts_with("threads=")) { g_threads = std::max(1, std::stoi(a[6].substr(8))); limit.emplace(oneapi::tbb::global_control::max_allowed_parallelism, g_threads); }
+                return stats_after(a[1], c, std::execution::par) ? 0 : 1;
+        }
         if (a.size() >= 2 && a[0] == "probe") return probe_positions(a[1], std::vector<std::string>(a.begin() + 2, a.end())) ? 0 : 1;
         std::cerr << "usage: tbgen build <dir> wp bp wm bm dtm [seq|par|threads=N] [bits=8|4] [primary=depth|wdl] [frontier|scan|cell8|rtb] [auto|groups|bytes|array] [stats] [material|tempi|configuration] [mem=MB]"
-                     " | bench n [samples] | configure n dtm|dtc|dtz [granularity] | check <dir> <name> | checkall <dir> n dtm [threads] | cmp86 <dir> <dir_thompson86> n dtm | probe <dir> [FEN...] | full <dir> wp bp wm bm [threads=N]" << std::endl;
+                     " | bench n [samples] | configure n dtm|dtc|dtz [granularity] | check <dir> <name> | checkall <dir> n dtm [threads] | cmp86 <dir> <dir_thompson86> n dtm | probe <dir> [FEN...] | full <dir> wp bp wm bm [threads=N] | stats <dir> wp bp wm bm [threads=N]" << std::endl;
         return 2;
 }

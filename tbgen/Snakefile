@@ -29,7 +29,7 @@
 #   full/<name>.full                intermediate (full=1): every position, the capture positions too, in the .dtm's
 #                                   format; removed (Snakemake temp) once m's ver and the gens and vers of every
 #                                   material that reads it are done (--notemp keeps them)
-#   log/gen/<name>.log              the gen job's log (and with stats=1 <name>.stats)
+#   log/gen/<name>.log              the gen job's log, and <name>.stats (stats=0: not)
 #   log/ver/<name>.log, <name>.ok   the ver job's log, and its marker once the probe files passed
 #   log/gen/<name>.fail             a failed job: the date and time, the exit status and the last lines of its log;
 #   log/ver/<name>.fail             removed when the job runs again (`ls <dir>/log/*/*.fail` lists the failures)
@@ -67,8 +67,8 @@
 # cores) of all the positions of the run, so only those at the end of the critical path) with std::execution::par on all
 # cores, alone; the rest seq on one core, as many side by side as --cores and the memory claims (--resources mem_mb=N)
 # allow. policy=fill: every job par, counted as one thread; policy=par or seq for all.
-# stats=1: a <name>.stats file per material in log/gen/ (positions per number of plies, the longest win and loss with
-# a position).
+# stats=1 (the default; stats=0: none): a <name>.stats file per material in log/gen/ (positions per number of plies,
+# the longest win and loss with a position).
 
 import os
 ENGINE = config.get('engine', 'build/international-6x6-tbgen')
@@ -100,7 +100,7 @@ GRANULARITY = config.get('granularity', 'auto')  # auto: per material the coarse
 import subprocess
 THREADS = int(config.get('threads', 4))
 PAR_MIN = config.get('par_min')                # materials with at least this many positions build with policy=par on all cores
-STATS = 'stats' if str(config.get('stats', 0)) not in ('0', 'false', 'False') else ''   # stats=1: a .stats file per material
+STATS = 'stats' if str(config.get('stats', 1)) not in ('0', 'false', 'False') else ''   # stats=0: no .stats files
 
 
 # the board the engine was built for (default 6x6; see src/egdb_6x6.cpp) and its colour mirror (rotation, reflection or
@@ -233,7 +233,7 @@ CRIT_MIN = float(config.get('crit_min', _total / (100 * workflow.cores)))
 CRITICAL = {n for n in PLAN if CRIT[n] >= CRIT_AT and PLAN[n]['positions'] >= CRIT_MIN}
 print(f'critical path: {LONGEST / max(_total, 1):.0%} of the work is one chain; {len(CRITICAL)} materials on it run on all cores '
       f'({sum(PLAN[n]["positions"] for n in CRITICAL) / max(_total, 1):.0%} of the work)', file=sys.stderr)
-print(report(PLAN, MEM, lambda p: claim_mb(p, MEM)), file=sys.stderr)
+print(report(PLAN, MEM, lambda p: claim_mb(p, MEM, write=True)), file=sys.stderr)
 check_budget(PLAN, MEM, config)    # fail now if a material cannot fit the budget at any rung
 
 
@@ -312,7 +312,7 @@ for _m in MATERIALS:
         input: inputs(_m)
         output: [dtm_file(_n), wdl_file(_n)] + ([temp(full_file(_n))] if FULL else [])
         log: f'{D}/log/gen/{_n}.log'
-        resources: mem_mb=claim_mb(PLAN[_n], MEM)
+        resources: mem_mb=claim_mb(PLAN[_n], MEM, write=True)  # with its files written side by side, if that fits
         priority: PRIO[_n]
         threads: sched(_n)[0]
         params: m=args(_n), policy=sched(_n)[1], gran=GRAN[_n]

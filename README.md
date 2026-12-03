@@ -91,7 +91,7 @@ Requires a C++23 compiler (GCC 14 or later), CMake 3.30 or later, OpenMP and the
 [tabula](https://github.com/rhalbersma/tabula) and [xstd-bits](https://github.com/rhalbersma/xstd-bits) are fetched by CMake.
 
 ```
-cmake -B build && cmake --build build
+cmake -B build && cmake --build build --target research
 ./build/egdb_fast --board international --out data/international --query W:WK2,K10,K45:BK50
 ./build/egdb_fast --width 15 --height 8 --corners playable           # 3-1 on 15×8
 ./build/egdb_fast --board international --lake g7                    # 10×10 without g7
@@ -428,7 +428,7 @@ there are 5 squares between the black kings, on 9×9 there are 6: that distance 
 ## Reproducing everything
 
 ```
-cmake -B build && cmake --build build
+cmake -B build && cmake --build build --target research
 scripts/run_all.sh                 # all databases, a few minutes; writes data/ and data/summary.txt
 ```
 

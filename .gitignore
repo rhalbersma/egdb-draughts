@@ -1,4 +1,5 @@
 build*/
+.downloads/
 data/
 __pycache__/
 _site/

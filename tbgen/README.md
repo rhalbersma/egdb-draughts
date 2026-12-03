@@ -1,11 +1,15 @@
 # tbgen: Syzygy style builds for draughts and checkers
 
 `tbgen.cpp` builds endgame databases in the manner of R. de Man's `rtbgen` (the generator of the Syzygy tablebases
-for chess, whose `r` names its variant, regular chess, as `a` names atomic and `s` suicide). Here the first letter names
-the rules: **`itbgen`** for international draughts and **`ctbgen`** for English checkers (`-DEGDB_6X6_CHECKERS=1`),
-on 6×6 by default, on any tabula draughts board (bitboards in blocks of 64 squares) with `-DEGDB_WIDTH`, `-DEGDB_HEIGHT`,
-`-DEGDB_PARITY` (a1 dark or light) and `-DEGDB_LAKE` (removed squares), or a tabula preset with `-DEGDB_BOARD` (CMake:
-`ctbgen_8x8`, `itbgen_10x10`, `ctbgen_8x8_p0`, `itbgen_10x10_j10`, `itbgen_6x5`). Where the board has no colour mirror
+for chess, whose `r` names its variant, regular chess, as `a` names atomic and `s` suicide). Here the binaries are
+named as GCC names its cross compilers, `<rules>[-<objective>]-<board>-tbgen`: the rules (**international** draughts,
+or English **checkers**, `-DEGDB_6X6_CHECKERS=1`), the objective (standard, or **giveaway**: no moves wins, or
+**breakthrough**: the first promotion wins; `-DEGDB_OBJECTIVE=0, 1, 2`) and the board, 6×6 by default, any tabula
+draughts board (bitboards in blocks of 64 squares) with `-DEGDB_WIDTH`, `-DEGDB_HEIGHT`, `-DEGDB_PARITY` (a1 dark or
+light) and `-DEGDB_LAKE` (removed squares), or a tabula preset with `-DEGDB_BOARD`. CMake builds the 6×6 arsenal (both
+rules × the three objectives, e.g. `international-6x6-tbgen`, `checkers-giveaway-6x6-tbgen`) and
+`checkers-8x8-tbgen`, `international-10x10-tbgen`, `checkers-8x8-p0-tbgen`, `international-10x10-j10-tbgen`,
+`international-6x5-tbgen`, `international-12x12-tbgen` (`-DEGDB_TOOLCHAINS=` picks some). Where the board has no colour mirror
 (an odd width with an even height, or a lake that is not symmetric), every material is built in both colours.
 Below, `tbgen` stands for either. It is adapted to draughts and to the design notes in
 [`literature/egdb_primitives.md`](../literature/egdb_primitives.md). It shares its metrics, materials, index, groups
@@ -25,12 +29,12 @@ passes.
 As Ronald's `rtbgen` and `rtbver`, two programs; the Snakefile runs both in one run, two jobs per material, `gen_<m>`
 and `ver_<m>`, interleaved: a material's ver is scheduled as soon as its probe files exist, next to the other gens.
 
-* **`tbgen`** (`itbgen`, `ctbgen`) builds one material per call, in the order of captures and promotions. It solves
+* **`tbgen`** (`<toolchain>-tbgen`) builds one material per call, in the order of captures and promotions. It solves
   the material in memory, reading the materials its moves lead into from their **full files** (pass 0 and the exits:
   one read per lookup), and at the end writes, from the values still in memory, its own full file and then its two
   **probe files**, which the search reads: one grammar at a time (the full file a side at a time, then the `.dtm` and
   `.wdl` of each side), so the write needs no more memory than the probe files alone. No checks inside.
-* **`tbver`** (`itbver`, `ctbver`, built from the same source with `-DEGDB_TBVER=1`) verifies one material in two
+* **`tbver`** (`<toolchain>-tbver`, built from the same source with `-DEGDB_TBVER=1`) verifies one material in two
   steps. First its full file: every position of both sides, the capture positions too, against its moves, read from
   the full files of the materials it leads into and from its own. A table of distances that agrees with every move is
   the table: a draw stored as a win, or a win one ply too long, contradicts some position's moves. Then the probe
@@ -45,8 +49,13 @@ and `ver_<m>`, interleaved: a material's ver is scheduled as soon as its probe f
 * Measured on `10-05-05-00-05` and `11-05-06-00-06` (3 threads): gen + ver 40 s and 53 s with the `.dtm` files,
   12 s and 13 s with the full files (pass 0 11 to 16 times faster, ver about 10 times); a fresh 4v4 store (105
   materials) through the Snakefile gives probe files equal byte for byte to those of the earlier pipeline. A store
-  built without full files gets them from its probe files with `itbgen full <dir> wp bp wm bm` (slow: it resolves every
+  built without full files gets them from its probe files with `<toolchain>-tbgen full <dir> wp bp wm bm` (slow: it resolves every
   capture position through its captures).
+* **A finished material has no jobs**: once its ver has passed and its full file is gone (removed as temp, or never
+  written, as in a store built with `full=0`), its probe files are inputs like any source file, so a finished store has
+  nothing to do whichever pipeline built it. A material still to build that leads into it (a store taken to more
+  pieces) gets its full file back from rule `full_<m>`, the `full` command above, run only then and removed again once
+  read.
 
 A store is `<data>/<rules>/<board>` (e.g. `data/international/6x6`), flat:
 
@@ -55,7 +64,7 @@ A store is `<data>/<rules>/<board>` (e.g. `data/international/6x6`), flat:
 | `dtm/<name>.dtm` | the dtm of each side to move: the result |
 | `wdl/<name>.wdl` | the outcome of each side to move, from the same values |
 | `full/<name>.full` | intermediate: the depth index of every position, the capture positions too (the `.dtm`'s format, the tag `<rules> <board> full`); removed once every job that reads it is done |
-| `log/gen/<name>.log` | the gen job's log, and with `stats=1` its `<name>.stats`. A line per pass: pass 0 per side to move (the exits), then a sweep per ply with the depths it decides (`4/5`: the side to move's losses in 4 plies, the other side's wins in 5), `N/A` for the last ones, which only close the solve; the `done` line with the number of passes and the deepest value; a line per sub-table written (full, `.dtm`, `.wdl`, each White then Black to move; its bytes, bits per position and positions per byte, the capture positions counted) and one for the files |
+| `log/gen/<name>.log` | the gen job's log, and its `<name>.stats` (by default; `stats=0`: none; for a store built without them, `<toolchain>-tbgen stats <dir> wp bp wm bm` writes the same file from the probe files): positions per number of plies, and the longest win and loss with a position. A line per pass: pass 0 per side to move (the exits), then a sweep per ply with the depths it decides (`4/5`: the side to move's losses in 4 plies, the other side's wins in 5), `N/A` for the last ones, which only close the solve; the `done` line with the number of passes and the deepest value; a line per sub-table written (full, `.dtm`, `.wdl`, each White then Black to move; its bytes, bits per position and positions per byte, the capture positions counted) and one for the files |
 | `log/ver/<name>.log`, `<name>.ok` | the ver job's log, and its marker once the probe files passed |
 
 A material is named `<np>-<wp>-<bp>-<wm>-<bm>` (pieces, white pieces, black pieces, white men, black men, two digits
@@ -183,17 +192,19 @@ Instead of `cell8`, the build options take (synthesis §7.6–7.8):
 
 ## Build and run
 
-With CMake's two steps, which check the machine (cores, memory, disk) and write the Snakemake profile, see
-[`databases/`](../databases/): `cmake -S databases -B build/x -DBUILDER=tbgen -DPIECES=6`, then `cmake --build build/x`.
-The CMake targets `itbgen`, `ctbgen` and their verifiers `itbver`, `ctbver` (`ctbgen_8x8`, `itbgen_10x10` on the
-full boards) fetch Boost 1.89 (Hash2 and Container) from source. By hand (Boost.Hash2's headers on the include path):
+As a toolchain and a database project, the way a C++ project uses an installed compiler: build the toolchain here
+(`cmake -B build`, `cmake --build build -j`), install it into a database project (`cmake --install build --prefix
+<project>/toolchain`), and in the project `cmake -B build`, `cmake --build build`, `ctest --test-dir build`. The project
+says what to build in its `src/CMakeLists.txt`, e.g. `egdb_databases(RULES international checkers OBJECTIVES standard
+giveaway breakthrough BOARDS 6x6 PIECES 6v6)`; see [`examples/solving_6x6/`](../examples/solving_6x6/). The toolchain's
+CMake targets fetch Boost 1.89 (Hash2 and Container) from source. By hand (Boost.Hash2's headers on the include path):
 
 ```bash
-g++-14 -std=c++23 -O2 -march=native -fopenmp -I<boost-hash2>/include -I<xstd-bits>/include -I<xstd-ints>/include -I<xstd-misc>/include -I<tabula>/include tbgen/tbgen.cpp -lzstd -ltbb -o build/itbgen
+g++-14 -std=c++23 -O2 -march=native -fopenmp -I<boost-hash2>/include -I<xstd-bits>/include -I<xstd-ints>/include -I<xstd-misc>/include -I<tabula>/include tbgen/tbgen.cpp -lzstd -ltbb -o build/international-6x6-tbgen
 ```
 
 ```bash
-snakemake -s tbgen/Snakefile --cores 4 --config engine=build/itbgen dir=data/international/6x6 pieces=8
+snakemake -s tbgen/Snakefile --cores 4 --config engine=build/international-6x6-tbgen dir=data/international/6x6 pieces=8
 ```
 
 `policy=par` runs each job with `std::execution::par`; `rounds=scan` finds the frontiers by full scans. Development

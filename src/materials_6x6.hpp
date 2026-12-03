@@ -830,6 +830,7 @@ struct MemoryNeed {
         // groups through their lists
         std::uint64_t meta(bool group_sink) const { return 128 * groups + 8 * (group_sink ? listed : max_listed); }
         std::uint64_t rung0 = 0, rung1 = 0;                                             // bytes
+        std::uint64_t rung0_write = 0;          // rung 0 with the files' sub-tables written side by side (0: as rung0)
 };
 
 inline std::uint64_t to_mb(std::uint64_t bytes) { return (bytes + (std::uint64_t(1) << 20) - 1) >> 20; }

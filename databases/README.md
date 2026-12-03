@@ -1,5 +1,9 @@
 # A CMake shell on top of Snakemake
 
+> Superseded for building databases by the toolchain and database projects: build and install the toolchain, then
+> configure a project such as [`examples/solving_6x6/`](../examples/solving_6x6/). This shell compiles its own engine
+> per configuration; its machine, disk and estimate reports (`src/egdb_layout.py`) still apply.
+
 `CMakeLists.txt` here configures and builds the 6×6 endgame databases of [`thompson86`](../thompson86/) or
 [`tbgen`](../tbgen/) with CMake's two steps. Snakemake still schedules the builds; CMake checks the machine, compiles
 the engine and writes the Snakemake profile (synthesis §7.3, "choosing by machine").

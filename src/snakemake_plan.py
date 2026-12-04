@@ -47,8 +47,7 @@ def parse_memory_mb(v):
 
 
 def load_plan(command):
-    """material name -> slots, positions, groups, max_group, rung0, rung1, write (MB), from the engine's `plan` command;
-    write: rung 0 with the files' sub-tables written side by side (column 10; an older engine: rung0)"""
+    """material name -> slots, positions, groups, max_group, rung0, rung1 (MB), from the engine's `plan` command"""
     out = subprocess.run(command, capture_output=True, text=True, check=True).stdout
     plan = {}
     for line in out.splitlines():
@@ -56,15 +55,12 @@ def load_plan(command):
             continue
         f = line.split('\t')
         plan[f[0]] = dict(slots=int(f[1]), positions=int(f[2]), groups=int(f[3]), max_group=int(f[4]),
-                          rung0=int(f[5]), rung1=int(f[6]), write=int(f[9]) if len(f) > 9 else int(f[5]))
+                          rung0=int(f[5]), rung1=int(f[6]))
     return plan
 
 
-def claim_mb(p, budget, write=False):
-    """rung 0 if it fits the budget, else the whole budget (the engine then takes a lower rung if it has one). write (a
-    gen): rung 0 with its files' sub-tables written side by side, if that fits the budget too"""
-    if write and p.get('write', 0) > p['rung0'] and p['write'] <= budget:
-        return p['write']
+def claim_mb(p, budget):
+    """rung 0 if it fits the budget, else the whole budget (the engine then takes a lower rung if it has one)"""
     return p['rung0'] if p['rung0'] <= budget else budget
 
 

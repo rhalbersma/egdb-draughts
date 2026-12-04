@@ -233,7 +233,7 @@ CRIT_MIN = float(config.get('crit_min', _total / (100 * workflow.cores)))
 CRITICAL = {n for n in PLAN if CRIT[n] >= CRIT_AT and PLAN[n]['positions'] >= CRIT_MIN}
 print(f'critical path: {LONGEST / max(_total, 1):.0%} of the work is one chain; {len(CRITICAL)} materials on it run on all cores '
       f'({sum(PLAN[n]["positions"] for n in CRITICAL) / max(_total, 1):.0%} of the work)', file=sys.stderr)
-print(report(PLAN, MEM, lambda p: claim_mb(p, MEM, write=True)), file=sys.stderr)
+print(report(PLAN, MEM, lambda p: claim_mb(p, MEM)), file=sys.stderr)
 check_budget(PLAN, MEM, config)    # fail now if a material cannot fit the budget at any rung
 
 
@@ -312,7 +312,7 @@ for _m in MATERIALS:
         input: inputs(_m)
         output: [dtm_file(_n), wdl_file(_n)] + ([temp(full_file(_n))] if FULL else [])
         log: f'{D}/log/gen/{_n}.log'
-        resources: mem_mb=claim_mb(PLAN[_n], MEM, write=True)  # with its files written side by side, if that fits
+        resources: mem_mb=claim_mb(PLAN[_n], MEM)
         priority: PRIO[_n]
         threads: sched(_n)[0]
         params: m=args(_n), policy=sched(_n)[1], gran=GRAN[_n]

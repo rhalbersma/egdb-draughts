@@ -84,8 +84,14 @@ per side to move (one for a material that is its own colour mirror).
 The positions where the side to move has a capture are left out (don't-cares, filled with the value before them, so
 that runs extend); nothing else is. The lookup: a position whose side to move has a capture is the best of its
 captures, into smaller materials, recursively; any other position is one read. The grammar is built in memory from
-the values in memory (`src/repair_vf.hpp`, `compress_wide_source`, as many symbols as the job's claim leaves room for;
-a pass on disk only beyond that, and the gen log says how many there were).
+the values in memory (`src/repair_vf.hpp`, `pair_wide`), one sub-table at a time on all the job's threads: the
+positions in a byte each while the symbols fit in one (in place in 16 bits beyond), cut into a part per thread at
+places no chosen pair crosses, the pair counts kept up to date by what each pass changes. The grammar is that of the
+single-threaded `compress_wide_source` symbol for symbol, so the files are byte-identical whatever the threads
+(`EGDB_REPAIR=ref` builds them with `compress_wide_source` instead). `tbgen reencode <dir> <out> wp bp wm bm` writes a
+finished material's `.dtm` and `.wdl` again from its `.dtm` into `<out>`, to compare. At 6 v 6 (`10-04-06-01-01`, 4
+sub-tables of 154 million positions): 22 s on 10 threads, 49.5 s on one, against 1 min 47 s for `compress_wide_source`;
+the largest material, `12-06-06-02-03` (2.0 billion positions a side), 2 min 43 s and 11.6 GB.
 
 Integrity: a CRC32C of the front part (directory, grammar, index) and of every page, checked as a page is decoded;
 the 32 spare bytes of the header hold the tag `<rules> <board> <metric>` (e.g. `international 6x6 dtm`), and every

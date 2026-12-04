@@ -26,12 +26,17 @@
 #include <immintrin.h>
 #endif
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <unistd.h>
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdio>
 #include <functional>
+#include <memory>
+#include <thread>
+#include <utility>
+#include <cstdlib>
 #include <string>
 #include <cstdint>
 #include <cstring>
@@ -656,6 +661,27 @@ inline std::vector<std::uint8_t> write_wide(std::vector<std::uint16_t> const& se
 // pass never lengthens the sequence). A pass on disk does what a pass in memory does, so the grammar and the final
 // sequence do not depend on where the sequence was. In memory: the pair counts and replacements (96 MB) and the
 // sequence once it fits.
+// a zeroed array of n T's in anonymous memory, in huge pages where the kernel allows it (the pair tables: 64 MB that a
+// pass touches at random, which 4 KiB pages would turn into TLB misses); pages are taken as they are touched
+template<class T>
+struct HugeArray {
+        T* p = nullptr;
+        std::size_t n = 0;
+        explicit HugeArray(std::size_t count) : n(count)
+        {
+                void* const m = ::mmap(nullptr, n * sizeof(T), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (m == MAP_FAILED) { std::perror("mmap"); std::exit(1); }
+                ::madvise(m, n * sizeof(T), MADV_HUGEPAGE);
+                p = static_cast<T*>(m);
+        }
+        HugeArray(HugeArray&& o) noexcept : p(std::exchange(o.p, nullptr)), n(std::exchange(o.n, 0)) {}
+        HugeArray& operator=(HugeArray&& o) noexcept { std::swap(p, o.p); std::swap(n, o.n); return *this; }
+        HugeArray(HugeArray const&) = delete;
+        ~HugeArray() { if (p) ::munmap(p, n * sizeof(T)); }
+        T& operator[](std::size_t i) { return p[i]; }
+        T const& operator[](std::size_t i) const { return p[i]; }
+};
+
 struct WideStats { int disk_passes = 0; std::uint64_t disk_bytes = 0, symbols_at_switch = 0; };
 
 struct WidePairing {
@@ -665,8 +691,9 @@ struct WidePairing {
         std::vector<std::uint16_t> left, right;
         std::vector<std::uint32_t> length;
         std::vector<std::uint8_t> uniform;
-        std::vector<std::uint32_t> count = std::vector<std::uint32_t>(std::size_t(W) * W, 0), touched;
-        std::vector<std::uint16_t> repl = std::vector<std::uint16_t>(std::size_t(W) * W, 0);    // pair -> new symbol (0: none)
+        HugeArray<std::uint32_t> count{ std::size_t(W) * W };
+        std::vector<std::uint32_t> touched;
+        HugeArray<std::uint16_t> repl{ std::size_t(W) * W };   // pair -> new symbol (0: none)
         std::vector<bool> is_left = std::vector<bool>(W, false);
         std::vector<std::uint32_t> chosen;
         int pass = 0;
@@ -702,6 +729,33 @@ struct WidePairing {
                         if (count[key] >= min_count && length[key / W] + length[key % W] <= maxlen) cand.push_back({ count[key], key });
                         count[key] = 0;
                 }
+                return select(cand);
+        }
+        // the same, the counts kept (pair_wide updates them pass by pass): the candidates from the live keys, the keys
+        // whose count went to zero dropped from them
+        std::vector<std::uint32_t> live;
+        std::vector<std::uint64_t> listed = std::vector<std::uint64_t>(std::size_t(W) * W / 64, 0);
+        void add_count(std::uint32_t key, std::int64_t d)
+        {
+                if (d == 0) return;
+                if (!(listed[key >> 6] >> (key & 63) & 1)) { listed[key >> 6] |= std::uint64_t(1) << (key & 63); live.push_back(key); }
+                count[key] = std::uint32_t(std::int64_t(count[key]) + d);
+        }
+        bool choose_kept()
+        {
+                std::vector<std::pair<std::uint32_t, std::uint32_t>> cand;
+                std::size_t w = 0;
+                for (std::uint32_t key : live) {
+                        if (count[key] == 0) { listed[key >> 6] &= ~(std::uint64_t(1) << (key & 63)); continue; }
+                        live[w++] = key;
+                        if (count[key] >= min_count && length[key / W] + length[key % W] <= maxlen) cand.push_back({ count[key], key });
+                }
+                live.resize(w);
+                return select(cand);
+        }
+        // the batch from the candidates (count, pair); false: none
+        bool select(std::vector<std::pair<std::uint32_t, std::uint32_t>>& cand)
+        {
                 if (cand.empty()) return false;
                 std::size_t const nsym = left.size();
                 std::size_t const batch = std::min<std::size_t>({ cand.size(), max_symbols - nsym, pass < 16 ? std::size_t(1) : std::max<std::size_t>(1, nsym / 16) });
@@ -822,6 +876,401 @@ inline std::vector<std::uint8_t> compress_wide(std::vector<std::uint16_t> seq, s
         std::vector<std::uint8_t> out = write_wide(seq, positions, terminals, value, P.left, P.right, P.length, P.uniform);
         if (final_seq) *final_seq = std::move(seq);
         return out;
+}
+
+// ---- the same pairing in parallel, in at most a byte per position
+//
+// pair_wide: the grammar and the final sequence of compress_wide, symbol for symbol, built by `threads` threads in a
+// working array of a byte per position (besides the pair tables). The batch is chosen as WidePairing chooses it, from
+// the same counts; what differs is how the counts and the sequence are kept:
+//   counts     counted once, from the terminals; after that each pass updates them where it replaced pairs, instead
+//              of counting every pair again. A pass's sequence holds, per maximal run of k symbols a, k / 2 pairs aa
+//              (aaa one), and per two neighbours a != b a pair ab. A pass never merges two runs of old symbols (a pair
+//              becomes a new symbol, nothing disappears), so the counts change only at the runs that lost symbols to a
+//              pair (k / 2 becomes k' / 2, k' the symbols left), at the neighbours where a replaced symbol was (minus
+//              one) and where a new symbol is (plus one), and in the runs of new symbols (plus k / 2).
+//   threads    the pairs of a batch share no symbol, so a pair can lose its left symbol only to the pair before it, in
+//              a run of one symbol (aa in aaa). A position i whose pair (x[i-1], x[i]) is not in the batch starts a
+//              token in the parse of the single thread; a part that starts there parses as the single thread does.
+//              Each part updates its own table; the runs and neighbours across the part boundaries are settled after.
+//   memory     the sequence a byte a symbol while the symbols fit (the first passes), then 16 bits: widened in place if
+//              it has shrunk to half its positions, else into a new array. A part writes its output to the front of
+//              its own stretch of the array (never past what it has read), so a pass needs no memory beyond it.
+using RangeSource = std::function<void(std::uint64_t lo, std::uint64_t hi, std::uint8_t* out)>;   // the terminals of positions [lo, hi)
+
+struct WideGrammar {
+        unsigned terminals = 0;
+        std::vector<std::uint16_t> left, right;
+        std::vector<std::uint32_t> length;
+        std::vector<std::uint8_t> uniform;
+        std::vector<std::uint16_t> seq;                         // the final sequence
+        // the grammar as a Wide (no data: enough for canonical and the tables)
+        Wide view() const
+        {
+                Wide w;
+                w.terminals = terminals; w.nsym = unsigned(left.size());
+                w.left = left.data(); w.right = right.data(); w.length = length.data(); w.uniform = uniform.data();
+                return w;
+        }
+};
+struct PairStats { int passes = 0, byte_passes = 0; std::uint64_t symbols_at_widen = 0; bool widened_in_place = false; };
+
+namespace detail {
+
+constexpr std::uint32_t PW = WidePairing::W;
+
+struct Run { std::uint16_t sym = 0; std::uint64_t len = 0, rep = 0; };    // a run at a part's edge (rep: its symbols replaced)
+
+// a thread's table (W x W, in huge pages, its pages taken as they are touched): first the counts of its part of the
+// terminals, then each pass's changes to them; the keys it touched (perhaps twice: a key is settled once, then zero)
+struct PartTable {
+        HugeArray<std::int32_t> d{ std::size_t(PW) * PW };
+        std::vector<std::uint32_t> touched;
+        void add(std::uint32_t key, std::int32_t v) { if (v == 0) return; if (d[key] == 0) touched.push_back(key); d[key] += v; }
+        // what a part leaves for the boundaries: its first and last input symbols (replaced?), its input runs at the two
+        // ends (one_run: the whole part one run), the same for its output (the runs: of new symbols only, len 0 else)
+        bool any = false;
+        std::uint16_t in_first = 0, in_last = 0, out_first = 0, out_last = 0;
+        bool in_first_rep = false, in_last_rep = false, out_first_new = false, out_last_new = false, in_one_run = false, out_one_run = false;
+        Run in_lead, in_trail, out_lead, out_trail;
+};
+
+// the counts of a part of the terminals (as WidePairing::count_put), the runs at its ends
+inline void count_part(std::uint8_t const* x, std::uint64_t lo, std::uint64_t hi, PartTable& t)
+{
+        std::int32_t* const d = t.d.p;
+        int prev = -1, prev2 = -1;
+        bool skip = false;
+        Run run;
+        bool lead = true;
+        for (std::uint64_t i = lo; i < hi; ++i) {
+                std::uint16_t const c = x[i];
+                if (prev >= 0) {
+                        bool counted = true;
+                        if (skip) { skip = false; if (prev == c && prev2 == prev) counted = false; }
+                        if (counted) {
+                                std::uint32_t const key = std::uint32_t(prev) * PW + c;
+                                if (d[key]++ == 0) t.touched.push_back(key);
+                                skip = prev == c;
+                        }
+                }
+                prev2 = prev; prev = c;
+                if (run.len && c == run.sym) ++run.len;
+                else { if (run.len && lead) { t.in_lead = run; lead = false; } run = { c, 1, 0 }; }
+        }
+        t.any = hi > lo;
+        if (!t.any) return;
+        t.in_first = x[lo]; t.in_last = x[hi - 1];
+        t.in_one_run = lead;
+        if (lead) t.in_lead = run;
+        t.in_trail = run;
+}
+
+struct Seg { std::uint64_t begin, len; };                       // a stretch of the array that holds sequence
+
+// a part of a pass: its slices' symbols through the batch, written from the first slice's start on; the changes to the
+// counts (in its table) and what it leaves for the boundaries
+template<class T>
+std::uint64_t replace_part(T* base, std::vector<Seg> const& slices, WidePairing const& P, PartTable& t)
+{
+        std::int32_t* const d = t.d.p;
+        std::vector<std::uint32_t>& touched = t.touched;
+        auto const add = [&](std::uint32_t key, std::int32_t v) { if (v == 0) return; if (d[key] == 0) touched.push_back(key); d[key] += v; };
+        // the batch in locals: a symbol is the left one of at most one pair of the batch (no symbol twice), so per
+        // symbol its right one (none: 0xffff) and the new symbol, instead of the W x W replacement table
+        std::array<std::uint16_t, PW> right_of, made;
+        right_of.fill(0xffff);
+        for (std::uint32_t key : P.chosen) { right_of[key / PW] = std::uint16_t(key % PW); made[key / PW] = P.repl[key]; }
+        // the input: the symbol before (replaced?), the run it is in (its symbols, those replaced), the part's first run
+        // not yet over (lead)
+        bool in_have = false, ip_rep = false, in_lead = true;
+        std::uint16_t ip = 0;
+        Run ir;
+        auto const in_put = [&](std::uint16_t a, bool rep) {
+                if (!in_have) { in_have = true; t.in_first = a; t.in_first_rep = rep; ir = { a, 1, rep }; ip = a; ip_rep = rep; return; }
+                if (a != ip) {
+                        if (ip_rep || rep) add(std::uint32_t(ip) * PW + a, -1);
+                        if (in_lead) { t.in_lead = ir; in_lead = false; }
+                        else if (ir.rep) add(std::uint32_t(ir.sym) * (PW + 1), std::int32_t((ir.len - ir.rep) / 2) - std::int32_t(ir.len / 2));
+                        ir = { a, 1, rep };
+                } else { ++ir.len; ir.rep += rep; }
+                ip = a; ip_rep = rep;
+        };
+        // the output: the symbol before (new?), the run of new symbols it ends (len 0: an old symbol), the part's first
+        // run not yet over
+        bool out_have = false, op_new = false, out_lead = true;
+        std::uint16_t op = 0;
+        Run orun;
+        auto const out_put = [&](std::uint16_t y, bool nw) {
+                if (!out_have) { out_have = true; t.out_first = y; t.out_first_new = nw; orun = { y, nw ? 1u : 0u, 0 }; op = y; op_new = nw; return; }
+                if (y != op) {
+                        if (op_new || nw) add(std::uint32_t(op) * PW + y, 1);
+                        if (out_lead) { t.out_lead = orun; out_lead = false; }
+                        else if (orun.len) add(std::uint32_t(orun.sym) * (PW + 1), std::int32_t(orun.len / 2));
+                        orun = { y, nw ? 1u : 0u, 0 };
+                } else if (nw) ++orun.len;
+                op = y; op_new = nw;
+        };
+        std::uint64_t o = 0;
+        // clean: the symbol before was not replaced, nor is a new symbol, its runs (input and output) lost nothing and
+        // gained nothing, and both first runs are over: an unreplaced symbol then changes no count
+        bool clean = false;
+        if (!slices.empty()) {
+                T* const out = base + slices.front().begin;
+                int held = -1;
+                for (Seg const& s : slices) {
+                        std::uint64_t i = s.begin;
+                        std::uint64_t const end = s.begin + s.len;
+                        while (i < end) {
+                                if (held < 0) { held = base[i++]; continue; }
+                                if (clean) {                    // a stretch with no replacement: copied, only the run counted
+                                        std::uint16_t h = std::uint16_t(held), prev = ip;
+                                        std::uint64_t len = ir.len, oo = o;
+                                        while (i < end) {
+                                                std::uint16_t const x = base[i];
+                                                if (right_of[h] == x) break;
+                                                out[oo++] = T(h);
+                                                len = h == prev ? len + 1 : 1;
+                                                prev = h; h = x; ++i;
+                                        }
+                                        o = oo; ir.len = len; ir.sym = prev; ip = prev; op = prev;
+                                        held = h;
+                                        if (i == end) continue;
+                                }
+                                std::uint16_t const x = base[i++];
+                                if (right_of[std::size_t(held)] == x) {
+                                        std::uint16_t const r = made[std::size_t(held)];
+                                        out[o++] = T(r); in_put(std::uint16_t(held), true); in_put(x, true); out_put(r, true); held = -1;
+                                        clean = false;
+                                } else {
+                                        std::uint16_t const a = std::uint16_t(held);
+                                        out[o++] = T(a);
+                                        in_put(a, false); out_put(a, false);
+                                        clean = !ip_rep && !op_new && ir.rep == 0 && orun.len == 0 && !in_lead && !out_lead;
+                                        held = x;
+                                }
+                        }
+                }
+                if (held >= 0) { out[o++] = T(held); in_put(std::uint16_t(held), false); out_put(std::uint16_t(held), false); }
+        }
+        t.any = in_have;
+        if (in_have) {
+                t.in_last = ip; t.in_last_rep = ip_rep;
+                t.in_one_run = in_lead;
+                if (in_lead) t.in_lead = ir;
+                t.in_trail = ir;
+                t.out_last = op; t.out_last_new = op_new;
+                t.out_one_run = out_lead;
+                if (out_lead) t.out_lead = orun;
+                t.out_trail = orun;
+        }
+        return o;
+}
+
+// the parts' tables into P's kept counts, then what the parts left at their boundaries: the input pairs across them
+// (minus one where a symbol was replaced), the input runs across them, the output pairs across them (plus one where a
+// symbol is new) and the runs of new symbols across them. initial: the counts of the terminals (no output side; the
+// input runs as they are)
+inline void settle(WidePairing& P, std::vector<PartTable>& parts, bool initial)
+{
+        for (PartTable& t : parts) {
+                for (std::uint32_t key : t.touched) { P.add_count(key, t.d[key]); t.d[key] = 0; }
+                t.touched.clear();
+        }
+        // input: the open run across the boundaries (its symbols, those replaced), closed when a part ends it
+        {
+                bool have = false, last_rep = false;
+                std::uint16_t last = 0;
+                Run run;
+                auto const close = [&] {
+                        if (run.len == 0) return;
+                        if (initial) P.add_count(std::uint32_t(run.sym) * (PW + 1), std::int64_t(run.len / 2) - std::int64_t(run.rep));
+                        else if (run.rep) P.add_count(std::uint32_t(run.sym) * (PW + 1), std::int64_t((run.len - run.rep) / 2) - std::int64_t(run.len / 2));
+                        run = {};
+                };
+                for (PartTable const& t : parts) {
+                        if (!t.any) continue;
+                        // initial: a piece of a run was counted in its part as if it stood alone (len / 2), kept in rep
+                        Run const lead = initial ? Run{ t.in_lead.sym, t.in_lead.len, t.in_lead.len / 2 } : t.in_lead;
+                        Run const trail = initial ? Run{ t.in_trail.sym, t.in_trail.len, t.in_trail.len / 2 } : t.in_trail;
+                        if (have && last == t.in_first) {
+                                run.len += lead.len; run.rep += lead.rep;
+                                if (!t.in_one_run) { close(); run = trail; }
+                        } else {
+                                if (have) {
+                                        if (initial) P.add_count(std::uint32_t(last) * PW + t.in_first, 1);
+                                        else if (last_rep || t.in_first_rep) P.add_count(std::uint32_t(last) * PW + t.in_first, -1);
+                                }
+                                close();
+                                run = lead;
+                                if (!t.in_one_run) { close(); run = trail; }
+                        }
+                        have = true; last = t.in_last; last_rep = t.in_last_rep;
+                }
+                close();
+        }
+        if (initial) return;
+        // output: the open run of new symbols across the boundaries
+        {
+                bool have = false, last_new = false;
+                std::uint16_t last = 0;
+                Run run;
+                auto const close = [&] { if (run.len) P.add_count(std::uint32_t(run.sym) * (PW + 1), std::int64_t(run.len / 2)); run = {}; };
+                for (PartTable const& t : parts) {
+                        if (!t.any) continue;
+                        if (have && last == t.out_first) {
+                                run.len += t.out_lead.len;
+                                if (!t.out_one_run) { close(); run = t.out_trail; }
+                        } else {
+                                if (have && (last_new || t.out_first_new)) P.add_count(std::uint32_t(last) * PW + t.out_first, 1);
+                                close();
+                                run = t.out_lead;
+                                if (!t.out_one_run) { close(); run = t.out_trail; }
+                        }
+                        have = true; last = t.out_last; last_new = t.out_last_new;
+                }
+                close();
+        }
+}
+
+// the parts of a pass: n cuts over the segments' symbols, each (but the ends) a position whose pair with the symbol
+// before it is not in the batch; per part its slices of the segments
+template<class T>
+std::vector<std::vector<Seg>> cut_parts(T const* base, std::vector<Seg> const& segs, int n, WidePairing const& P)
+{
+        n = std::max(n, 1);
+        std::uint64_t total = 0;
+        for (Seg const& s : segs) total += s.len;
+        std::vector<std::uint64_t> cut{ 0 };
+        std::size_t si = 0;
+        std::uint64_t off = 0, at = 0;                          // the cursor: segment si, offset off; at: its symbol number
+        auto const sym = [&] { return std::uint16_t(base[segs[si].begin + off]); };
+        auto const step = [&] { ++at; if (++off == segs[si].len) { ++si; off = 0; } };
+        auto const skip_to = [&](std::uint64_t target) {
+                while (at < target) {
+                        std::uint64_t const m = std::min(segs[si].len - off, target - at);
+                        off += m; at += m;
+                        if (off == segs[si].len) { ++si; off = 0; }
+                }
+        };
+        for (int k = 1; k < n; ++k) {
+                std::uint64_t const target = std::max(total * std::uint64_t(k) / std::uint64_t(n), cut.back());
+                if (target >= total || target == cut.back()) { cut.push_back(target >= total ? total : cut.back()); continue; }
+                skip_to(target - 1);                            // target > cut.back() == at: the symbol before it not yet passed
+                std::uint16_t before = sym();
+                step();
+                while (at < total && P.replacement(before, sym()) != 0) { before = sym(); step(); }
+                cut.push_back(at);
+        }
+        cut.push_back(total);
+        std::vector<std::vector<Seg>> parts(static_cast<std::size_t>(n));
+        si = 0; off = 0; at = 0;
+        for (int k = 0; k < n; ++k)
+                while (at < cut[std::size_t(k) + 1]) {
+                        std::uint64_t const m = std::min(segs[si].len - off, cut[std::size_t(k) + 1] - at);
+                        parts[std::size_t(k)].push_back({ segs[si].begin + off, m });
+                        off += m; at += m;
+                        if (off == segs[si].len) { ++si; off = 0; }
+                }
+        return parts;
+}
+
+template<class F>
+void run_parts(int n, F const& f)                               // f(k) for k = 0 .. n - 1, part 0 on this thread
+{
+        std::vector<std::jthread> th;
+        for (int k = 1; k < n; ++k) th.emplace_back([&, k] { f(k); });
+        f(0);
+}
+
+// one pass over T symbols: the parts through the batch, the counts settled; the segments are the parts' outputs
+template<class T>
+void pass(T* base, std::vector<Seg>& segs, WidePairing& P, std::vector<PartTable>& tables)
+{
+        auto const parts = cut_parts(base, segs, int(tables.size()), P);
+        std::vector<std::uint64_t> lens(parts.size(), 0);
+        run_parts(int(parts.size()), [&](int k) { lens[std::size_t(k)] = replace_part(base, parts[std::size_t(k)], P, tables[std::size_t(k)]); });
+        segs.clear();
+        for (std::size_t k = 0; k < parts.size(); ++k) if (lens[k]) segs.push_back({ parts[k].front().begin, lens[k] });
+        settle(P, tables, false);
+}
+
+// the segments moved to the front, one after the other; the symbols
+template<class T>
+std::uint64_t compact(T* base, std::vector<Seg>& segs)
+{
+        std::uint64_t at = 0;
+        for (Seg const& s : segs) { if (s.begin != at) std::memmove(base + at, base + s.begin, s.len * sizeof(T)); at += s.len; }
+        segs.assign(1, Seg{ 0, at });
+        return at;
+}
+
+} // namespace detail
+
+// the grammar and final sequence of the terminals of positions 0 .. positions - 1 (at most 255 terminals), as
+// compress_wide makes them (the same arguments), with `threads` threads
+inline WideGrammar pair_wide(RangeSource const& source, std::uint64_t positions, unsigned terminals, std::uint32_t maxlen, std::uint32_t min_count,
+                             unsigned max_symbols, int threads, PairStats* stats = nullptr)
+{
+        using namespace detail;
+        if (terminals > 255) { std::fprintf(stderr, "pair_wide: more than 255 terminals\n"); std::exit(1); }
+        threads = std::max(threads, 1);
+        WidePairing P(terminals, maxlen, min_count, max_symbols);
+        PairStats st;
+        // the array: a byte per position (16-bit words, so that the sequence can be widened in it)
+        std::vector<std::uint16_t> buf((positions + 1) / 2);
+        std::uint8_t* const bytes = reinterpret_cast<std::uint8_t*>(buf.data());
+        std::vector<PartTable> tables(static_cast<std::size_t>(threads));
+        // the terminals, a part per thread, counted as they arrive
+        std::vector<Seg> segs;
+        for (int k = 0; k < threads; ++k) {
+                std::uint64_t const a = positions * std::uint64_t(k) / std::uint64_t(threads), b = positions * std::uint64_t(k + 1) / std::uint64_t(threads);
+                if (b > a) segs.push_back({ a, b - a });
+        }
+        run_parts(threads, [&](int k) {
+                std::uint64_t const a = positions * std::uint64_t(k) / std::uint64_t(threads), b = positions * std::uint64_t(k + 1) / std::uint64_t(threads);
+                for (std::uint64_t lo = a; lo < b; lo += std::uint64_t(1) << 20) source(lo, std::min(b, lo + (std::uint64_t(1) << 20)), bytes + lo);
+                count_part(bytes, a, b, tables[std::size_t(k)]);
+        });
+        settle(P, tables, true);
+        bool wide = false;
+        std::uint16_t* words = buf.data();
+        std::vector<std::uint16_t> other;                       // the 16-bit sequence when it did not fit in place
+        while (!P.full()) {
+                if (!P.choose_kept()) break;
+                if (!wide && P.left.size() > 256) {             // a symbol beyond a byte: 16 bits from here on
+                        std::uint64_t const n = compact(bytes, segs);
+                        st.symbols_at_widen = n;
+                        if (n <= buf.size()) {
+                                for (std::uint64_t i = n; i-- > 0;) words[i] = bytes[i];      // backwards: word i lies at bytes 2i, 2i + 1 >= i
+                                st.widened_in_place = true;
+                        } else {
+                                other.resize(n);
+                                for (std::uint64_t i = 0; i < n; ++i) other[i] = bytes[i];
+                                std::vector<std::uint16_t>().swap(buf);
+                                words = other.data();
+                        }
+                        wide = true;
+                }
+                if (wide) pass(words, segs, P, tables);
+                else { pass(bytes, segs, P, tables); ++st.byte_passes; }
+                P.done_pass();
+                ++st.passes;
+        }
+        WideGrammar g;
+        if (!wide) {                                            // never beyond a byte: widened now
+                std::uint64_t const n = compact(bytes, segs);
+                g.seq.resize(n);
+                for (std::uint64_t i = 0; i < n; ++i) g.seq[i] = bytes[i];
+        } else {
+                std::uint64_t const n = compact(words, segs);
+                if (other.empty()) { buf.resize(n); g.seq = std::move(buf); }
+                else { other.resize(n); g.seq = std::move(other); }
+        }
+        g.terminals = terminals;
+        g.left = std::move(P.left); g.right = std::move(P.right); g.length = std::move(P.length); g.uniform = std::move(P.uniform);
+        if (stats) *stats = st;
+        return g;
 }
 
 // ---- the layout of the Syzygy tables (de Man), for comparison

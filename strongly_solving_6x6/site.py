@@ -30,6 +30,12 @@ START = 'W:W13,14,15,16,17,18:B1,2,3,4,5,6'
 REPO = 'https://github.com/rhalbersma/egdb-draughts'
 TREE_PLIES = 4
 
+
+def val(v):
+    """a value ('Wn', 'D', 'Ln', for the side making the move) in the colours of the result tables"""
+    cls = {'W': 'v-win', 'D': 'v-draw', 'L': 'v-loss'}[v[0]]
+    return f'<span class="val {cls}">{v}</span>'
+
 # the two games: the same board, men and start position; in checkers black moves first, kings move one square, men
 # capture forwards only and any capture may be chosen (no majority rule)
 GAMES = {
@@ -178,6 +184,15 @@ class Site:
                 'longest wins of international draughts agree with those from the units above. The opening trees, main lines and winning lines on this site come '
                 'from these databases.</p>'))
 
+    def legend(self):
+        t = self.t
+        return t('<p class="note">Kleuren: <span class="val v-win">W</span> = gewonnen, <span class="val v-draw">D</span> = '
+                 'remise, <span class="val v-loss">L</span> = verloren, voor de partij die de zet doet; het getal is het '
+                 'aantal ply tot het einde.</p>',
+                 '<p class="note">Colours: <span class="val v-win">W</span> = won, <span class="val v-draw">D</span> = '
+                 'drawn, <span class="val v-loss">L</span> = lost, for the side making the move; the number is the number '
+                 'of plies to the end.</p>')
+
     def longest(self, game):
         """the longest win per number of pieces (<game dir>/longest_wins_6x6.txt: from longest_wins.py for international
         draughts, from longest_from_stats.py for checkers): a table, the diagrams in a grid in reading order (2 to 12
@@ -192,10 +207,10 @@ class Site:
             side = t('wit', 'white') if fen[0] == 'W' else t('zwart', 'black')
             fig, i = pg.diagram(fen, t(f'{n} stukken: {side} aan zet wint in {v[1:]} ply',
                                        f'{n} pieces: {side} to move wins in {v[1:]} plies'))
-            rows.append(f'<tr><td>{n}</td><td>{v[1:]}</td><td><code>{esc(fen)}</code></td></tr>')
+            rows.append(f'<tr><td>{n}</td><td><span class="v-win">{v[1:]}</span></td><td><code>{esc(fen)}</code></td></tr>')
             figs.append(fig)
             html = pg.moves(fen, [], 1, fen[0] != G['first'], 'm1', start=i, extend=int(v[1:]), nbook=0)[0]
-            played.append(f'<h3>{t(f"{n} stukken", f"{n} pieces")} ({v})</h3><p class="line">{html}</p>')
+            played.append(f'<h3>{t(f"{n} stukken", f"{n} pieces")} {val(v)}</h3><p class="line">{html}</p>')
         last = rows_in[-1][1][1:]
         prev = rows_in[-2][1][1:]
         if game == 'international':
@@ -264,30 +279,30 @@ class Site:
                 f'the end of the game: the winner always takes the fastest win, the loser the slowest loss ({nd} of the '
                 f'{len(leaves)} positions at 4 plies). The values come straight from the databases, which hold every '
                 f'position with at most 12 pieces, with the exact distance to the end.</p>'),
-                '<div class="optree">']
+                self.legend(), '<div class="optree">']
         key = lambda m: re.sub(r'[^0-9]+', '-', m[0]).strip('-')
         lab = lambda m: pg.label('6x6', m)
         for m1 in legal0:
             i1 = pg.child(i0, m1)
             k1 = key(m1)
             body.append(f'<h3 id="t-{k1}"><a class="m1" href="#" data-i="{i1}">1. {lab(m1)}</a> '
-                        f'<span class="val">{m1[1]}</span></h3>')
+                        f'{val(m1[1])}</h3>')
             for m2 in o.analyse(m1[2])[1]:
                 i2 = pg.child(i1, m2)
                 body.append(f'<p class="t2" id="t-{k1}-{key(m2)}"><a class="m1" href="#" data-i="{i2}">1. … {lab(m2)}</a> '
-                            f'<span class="val">{m2[1]}</span></p><ul class="t3">')
+                            f'{val(m2[1])}</p><ul class="t3">')
                 for m3 in o.analyse(m2[2])[1]:
                     i3 = pg.child(i2, m3)
                     rep4, pvs = [], []
                     for m4 in o.analyse(m3[2])[1]:
                         i4 = pg.child(i3, m4)
-                        rep4.append(f'<a class="m2" href="#" data-i="{i4}">2. … {lab(m4)}</a> <span class="val">{m4[1]}</span>')
+                        rep4.append(f'<a class="m2" href="#" data-i="{i4}">2. … {lab(m4)}</a> {val(m4[1])}')
                         if m4[1] != 'D':
                             plies = int(m4[1][1:]) - 1
                             html = pg.moves(m4[2], [], 3, m4[2][0] != first, 'm2', start=i4, extend=plies, nbook=0)[0] if plies else ''
                             pvs.append(f'<p class="line"><a class="m2" href="#" data-i="{i4}">2. … {lab(m4)}</a> '
-                                       f'<span class="val">{m4[1]}</span> {html}</p>')
-                    li = (f'<li><a class="m1" href="#" data-i="{i3}">2. {lab(m3)}</a> <span class="val">{m3[1]}</span>'
+                                       f'{val(m4[1])} {html}</p>')
+                    li = (f'<li><a class="m1" href="#" data-i="{i3}">2. {lab(m3)}</a> {val(m3[1])}'
                           + (' — ' + ', '.join(rep4) if rep4 else ''))
                     if pvs:
                         li += (f'<details class="onpage pv"><summary>{t("hoofdvarianten", "main lines")} ({len(pvs)})</summary>'

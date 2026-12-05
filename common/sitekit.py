@@ -354,7 +354,7 @@ UI = {
     'nl': {'credit': 'De vorm van de analyses is ontleend aan die van Wieger Wesselink op <a href="https://10x10.org">10x10.org</a>.',
            'back': 'Vorige stelling (←)', 'play': 'Variant afspelen / pauzeren', 'fwd': 'Volgende stelling (→)',
            'start': 'Begin van de variant (Home)', 'end': 'Einde van de variant (End)',
-           'nums': 'Veldnamen op het bord aan/uit', 'nota': 'Wissel tussen numerieke (1, 2, …) en algebraïsche (a1, b2, …) notatie',
+           'nums': 'Veldnamen op het bord aan/uit', 'flip': 'Draai het bord', 'more': 'Bordinstellingen', 'nota': 'Wissel tussen numerieke (1, 2, …) en algebraïsche (a1, b2, …) notatie',
            'js': {'white': 'wit', 'black': 'zwart', 'tomove': 'aan zet', 'nomoves': 'geen zetten: verloren'},
            'legend': 'Klik op een zet om de stelling op het grote bord te zien; ‹ › (of de pijltjestoetsen) lopen door '
                      'de variant, ⏮︎ ⏭︎ springen naar het begin en het einde, ▶︎ speelt hem af. Waarden gelden voor de partij aan zet; bij een zet voor wie hem doet, met n het aantal '
@@ -369,7 +369,7 @@ UI = {
     'en': {'credit': 'The form of the analyses is taken from those by Wieger Wesselink on <a href="https://10x10.org">10x10.org</a>.',
            'back': 'Previous position (←)', 'play': 'Play / pause the line', 'fwd': 'Next position (→)',
            'start': 'Start of the line (Home)', 'end': 'End of the line (End)',
-           'nums': 'Square names on the board on/off', 'nota': 'Switch between numeric (1, 2, …) and algebraic (a1, b2, …) notation',
+           'nums': 'Square names on the board on/off', 'flip': 'Turn the board round', 'more': 'Board settings', 'nota': 'Switch between numeric (1, 2, …) and algebraic (a1, b2, …) notation',
            'js': {'white': 'white', 'black': 'black', 'tomove': 'to move', 'nomoves': 'no moves: lost'},
            'legend': 'Click a move to see the position on the large board; ‹ › (or the arrow keys) step through the '
                      'line, ⏮︎ ⏭︎ jump to its start and end, ▶︎ plays it. Values are for the side to move; for a move, for the side making it, with n the number of '
@@ -432,7 +432,7 @@ def write_page(path, title, nav, body, page, site_title, lang='nl'):
     alt = re.search(r'class="flag" href="([^"]+)"', nav)
     tpl = tpl.replace('{{STICKY}}', sticky_lang(site_key, lang, alt.group(1) if alt else ''))
     tpl = (tpl.replace('{{LANG}}', lang).replace('{{T_BACK}}', u['back']).replace('{{T_PLAY}}', u['play'])
-           .replace('{{T_FWD}}', u['fwd']).replace('{{CREDIT}}', u['credit']).replace('{{T_START}}', u['start']).replace('{{T_END}}', u['end']).replace('{{T_NUMS}}', u['nums']).replace('{{T_NOTA}}', u['nota'])
+           .replace('{{T_FWD}}', u['fwd']).replace('{{CREDIT}}', u['credit']).replace('{{T_START}}', u['start']).replace('{{T_END}}', u['end']).replace('{{T_NUMS}}', u['nums']).replace('{{T_NOTA}}', u['nota']).replace('{{T_FLIP}}', u['flip']).replace('{{T_MORE}}', u['more'])
            .replace('{{LEGEND}}', u['legend']).replace('{{UI}}', json.dumps(u['js'], ensure_ascii=False)))
     # the previous/next links also at the top of the page
     pager = re.search(r'<nav class="pager">.*?</nav>', body, re.S)

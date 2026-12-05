@@ -4,17 +4,18 @@
 #    (See accompanying file LICENSE_1_0.txt or copy at
 #          http://www.boost.org/LICENSE_1_0.txt)
 
-"""The companion site 6x6 Is Strongly Solved (_site/6x6_is_strongly_solved): for now international draughts on
-the 6x6 board, strongly solved: every position up to 12 pieces (at most 6 per side) in the databases, the start position
-a draw, the complete opening tree to 4 plies and the longest win per number of pieces (international/). English by
-default, Dutch in nl/. Build it with --store (the complete unit store) for values everywhere; with the older databases up
-to 10 pieces the solved opening tree fills in above them.
+"""The companion site 6x6 Is Strongly Solved (_site/6x6_is_strongly_solved): international draughts and checkers on
+the 6x6 board, strongly solved: every position up to 12 pieces (at most 6 per side) in the databases, the start positions
+draws. Per game the complete opening tree to 4 plies, with the main line of every won or lost position at 4 plies to the
+end of the game, and the longest win per number of pieces (international/, checkers/). English by default, Dutch in nl/.
 
-usage: site.py path/to/egdb_6x6 [--store data/units | --db data/6x6_le9.db --attach data/6x6_10.dtm] [--out _site/6x6_is_strongly_solved]
+The values come from the stores of a database project built with the toolchain (e.g. ~/projects/solving_6x6): the
+store build/<rules>-6x6 and the tool toolchain/bin/<rules>-6x6-tbgen (its probe command), see common/tbprobe.py.
+
+usage: site.py path/to/project [--out _site/6x6_is_strongly_solved]
 """
 
 import argparse
-import importlib.util
 import re
 import sys
 from pathlib import Path
@@ -23,25 +24,36 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / 'common'))
 from sitekit import Page, esc, geom_6x6, lang_link, menu, write_page   # noqa: E402
+from tbprobe import TbOracle                                            # noqa: E402
 
-# the oracle (databases plus the solved opening tree) and the engine of the Strategie der 36 velden site
-_spec = importlib.util.spec_from_file_location('strategie_site', ROOT / 'strategie_der_36_velden' / 'site.py')
-S = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(S)
-START, REPO, Oracle, Engine = S.START, S.REPO, S.Oracle, S.Engine
+START = 'W:W13,14,15,16,17,18:B1,2,3,4,5,6'
+REPO = 'https://github.com/rhalbersma/egdb-draughts'
+TREE_PLIES = 4
+
+# the two games: the same board, men and start position; in checkers black moves first, kings move one square, men
+# capture forwards only and any capture may be chosen (no majority rule)
+GAMES = {
+    'international': dict(nl='Internationaal dammen', en='International draughts', start=START, first='W',
+                          tree='international.html', longest='longest.html', dir='international'),
+    'checkers': dict(nl='Checkers', en='Checkers', start='B' + START[1:], first='B',
+                     tree='checkers.html', longest='checkers-longest.html', dir='checkers'),
+}
 
 TITLE = '6×6 Is Strongly Solved'
 
 # international draughts, in chapters with one page per section: (Dutch, English, [(file, Dutch, English)])
 CHAPTERS = [
-    ('De opgeloste beginstand', 'The solved start position', [
-        ('international.html', 'De openingsboom tot 4 ply', 'The opening tree to 4 plies')]),
-    ('Eerdere oplossingen', 'Earlier solutions', [
+    ('Internationaal dammen', 'International draughts', [
+        ('international.html', 'De openingsboom tot 4 ply', 'The opening tree to 4 plies'),
+        ('longest.html', 'De langste winst per aantal stukken', 'The longest win per number of pieces')]),
+    ('Checkers', 'Checkers', [
+        ('checkers.html', 'De openingsboom tot 4 ply', 'The opening tree to 4 plies'),
+        ('checkers-longest.html', 'De langste winst per aantal stukken', 'The longest win per number of pieces')]),
+    ('Eerdere oplossingen (internationaal dammen)', 'Earlier solutions (international draughts)', [
         ('history.html', 'Perft en een zoektocht (2009, 2011)', 'Perft and a search (2009, 2011)'),
         ('van-horssen.html', 'Van Horssen (2016–2018)', 'Van Horssen (2016–2018)')]),
     ('Sterk opgelost', 'Strongly solved', [
-        ('status.html', 'Elke stelling tot en met 12 stukken', 'Every position up to 12 pieces'),
-        ('longest.html', 'De langste winst per aantal stukken', 'The longest win per number of pieces')]),
+        ('status.html', 'Elke stelling tot en met 12 stukken', 'Every position up to 12 pieces')]),
     ('De databases tot en met 12 stukken', 'The databases up to 12 pieces', [
         ('towards-12.html', 'Omvang en bouw', 'Size and build'),
         ('compression.html', 'Hoe goed comprimeren de databases?', 'How well do the databases compress?')]),
@@ -52,17 +64,17 @@ PAGES = [('index.html', 'Overzicht', 'Overview', None)] + [(f, nl, en, c) for c,
 
 
 class Site:
-    def __init__(self, eng, out, lang='en'):
+    def __init__(self, oracles, out, lang='en'):
         self.lang = lang
-        self.o = Oracle(eng)
+        self.oracles = oracles           # per game: a TbOracle
         self.out = out
 
     def t(self, nl, en):
         return nl if self.lang == 'nl' else en
 
-    def page(self):
+    def page(self, game='international'):
         pg = Page()
-        pg.use('6x6', self.o, geom_6x6())
+        pg.use('6x6', self.oracles[game], geom_6x6())
         return pg
 
     def title(self, k):
@@ -97,13 +109,12 @@ class Site:
         body = [f'<h1>{TITLE}</h1>', fig, t(
             '<p>Dammen op het 6×6-bord is <strong>sterk opgelost</strong>: van elke legale stelling, met hooguit 6 stukken '
             'per kant, is de waarde bekend, met de exacte afstand tot het einde van de partij. Dat zijn 63,8 miljard '
-            'stellingen, in exacte databases tot en met 12 stukken. De beginstand is <strong>remise</strong>. Voorlopig met '
-            'één variant: internationaal dammen.</p>',
+            'stellingen, in exacte databases tot en met 12 stukken, voor twee spellen op hetzelfde bord met dezelfde '
+            'beginstand: internationaal dammen en checkers. In beide is de beginstand <strong>remise</strong>.</p>',
             '<p>Draughts on the 6×6 board is <strong>strongly solved</strong>: the value of every legal position, with at '
             'most 6 pieces per side, is known, with the exact distance to the end of the game. That is 63.8 billion '
-            'positions, in exact databases up to 12 pieces. The start position is a <strong>draw</strong>. For now with one '
-            'variant: international draughts.</p>'),
-            t('<h2>Internationaal dammen</h2>', '<h2>International draughts</h2>'),
+            'positions, in exact databases up to 12 pieces, for two games on the same board with the same start position: '
+            'international draughts and checkers. In both the start position is a <strong>draw</strong>.</p>'),
             '<ul class="toc">' + ''.join(
                 f'<li><span class="h">{esc(self.chapter(c))}</span>'
                 + (f'<a href="{secs[0][0]}">{esc(secs[0][1] if self.lang == "nl" else secs[0][2])}</a>' if len(secs) == 1 else
@@ -151,57 +162,108 @@ class Site:
                 '<code>crc32c_6x6.txt</code></a>. The opening tree to 4 plies comes straight from the databases, and every '
                 'interior position of that tree has the same value as the minimax of its moves. Before, the opening tree was '
                 'proven with intervals, above the databases up to 10 pieces; those values agree with the complete databases '
-                'on all 349 positions.</p>'))
+                'on all 349 positions.</p>')
+            + t('<h2>Beide spellen opnieuw gebouwd</h2><p>Daarna zijn beide spellen opnieuw gebouwd met de toolchain van '
+                f'<a href="{REPO}">egdb-draughts</a> (<code>international-6x6-tbgen</code> en <code>checkers-6x6-tbgen</code>), '
+                'materiaal voor materiaal: 378 materialen per spel, met dezelfde 63.836.439.921 stellingen. Elk materiaal is '
+                'na het bouwen gecontroleerd door tbver: elke stelling tegen zijn zetten, en de gecomprimeerde bestanden tegen '
+                'de volledige waarden, zonder één verschil; elk bestand draagt een controlegetal (XXH64). De openingsboom en '
+                'de langste winsten van het internationale dammen komen overeen met die uit de eenheden hierboven. De openingsbomen, hoofdvarianten en winnende lijnen '
+                'op deze site komen uit deze databases.</p>',
+                '<h2>Both games rebuilt</h2><p>Since, both games have been rebuilt with the toolchain of '
+                f'<a href="{REPO}">egdb-draughts</a> (<code>international-6x6-tbgen</code> and <code>checkers-6x6-tbgen</code>), '
+                'material by material: 378 materials per game, with the same 63,836,439,921 positions. After it was built, '
+                'every material was checked by tbver: every position against its moves, and the compressed files against the '
+                'full values, without a single difference; every file carries a checksum (XXH64). The opening tree and the '
+                'longest wins of international draughts agree with those from the units above. The opening trees, main lines and winning lines on this site come '
+                'from these databases.</p>'))
 
-    def longest(self):
-        """the longest win per number of pieces (international/longest_wins_6x6.txt, from longest_wins.py): a table, the
-        diagrams in a grid in reading order (2 to 12 pieces), then the winning line of each to the end of the game where
-        international/longest_wins_6x6_lines.txt (longest_lines.py) has it"""
-        t = self.t
-        pg = self.page()
-        lines_file = HERE / 'international' / 'longest_wins_6x6_lines.txt'
-        lines = {r.split()[2]: r.split()[3:] for r in lines_file.read_text().splitlines()} if lines_file.exists() else {}
+    def longest(self, game):
+        """the longest win per number of pieces (<game dir>/longest_wins_6x6.txt: from longest_wins.py for international
+        draughts, from longest_from_stats.py for checkers): a table, the diagrams in a grid in reading order (2 to 12
+        pieces), then the winning line of each to the end of the game, from the databases"""
+        t, G = self.t, GAMES[game]
+        o = self.oracles[game]
+        pg = self.page(game)
+        rows_in = [line.split() for line in (HERE / G['dir'] / 'longest_wins_6x6.txt').read_text().splitlines()]
+        o.lines([fen for _, _, fen in rows_in])
         rows, figs, played = [], [], []
-        for line in (HERE / 'international' / 'longest_wins_6x6.txt').read_text().splitlines():
-            n, v, fen = line.split()
+        for n, v, fen in rows_in:
             side = t('wit', 'white') if fen[0] == 'W' else t('zwart', 'black')
             fig, i = pg.diagram(fen, t(f'{n} stukken: {side} aan zet wint in {v[1:]} ply',
                                        f'{n} pieces: {side} to move wins in {v[1:]} plies'))
             rows.append(f'<tr><td>{n}</td><td>{v[1:]}</td><td><code>{esc(fen)}</code></td></tr>')
             figs.append(fig)
-            if fen in lines:                    # the winning line, every move clickable
-                html = pg.moves(fen, [((m,), '') for m in lines[fen]], 1, fen[0] == 'B', 'm1', start=i)[0]
-                played.append(f'<h3>{t(f"{n} stukken", f"{n} pieces")} ({v})</h3><p class="line">{html}</p>')
-        body = [t('<p>Per aantal stukken de stelling met de langste winst bij perfect spel, in ply (halve zetten), voor de '
-                  'partij aan zet. Tot en met 8 stukken zijn de stellingen ook met onafhankelijk gebouwde databases '
-                  'nagerekend. Met 12 stukken is de langste winst niet langer dan met 11: beide 111 ply.</p>',
-                  '<p>Per number of pieces the position with the longest win under perfect play, in plies (half moves), for '
-                  'the side to move. Up to 8 pieces the positions were also recomputed with independently built '
-                  'databases. With 12 pieces the longest win is no longer than with 11: both 111 plies.</p>'),
+            html = pg.moves(fen, [], 1, fen[0] != G['first'], 'm1', start=i, extend=int(v[1:]), nbook=0)[0]
+            played.append(f'<h3>{t(f"{n} stukken", f"{n} pieces")} ({v})</h3><p class="line">{html}</p>')
+        last = rows_in[-1][1][1:]
+        prev = rows_in[-2][1][1:]
+        if game == 'international':
+            intro = t('<p>Per aantal stukken de stelling met de langste winst bij perfect spel, in ply (halve zetten), voor de '
+                      'partij aan zet. Tot en met 8 stukken zijn de stellingen ook met onafhankelijk gebouwde databases '
+                      'nagerekend. Met 12 stukken is de langste winst niet langer dan met 11: beide 111 ply.</p>',
+                      '<p>Per number of pieces the position with the longest win under perfect play, in plies (half moves), for '
+                      'the side to move. Up to 8 pieces the positions were also recomputed with independently built '
+                      'databases. With 12 pieces the longest win is no longer than with 11: both 111 plies.</p>')
+        else:
+            intro = t(f'<p>Per aantal stukken de stelling met de langste winst bij perfect spel, in ply (halve zetten), voor '
+                      f'de partij aan zet, uit de statistieken die de bouw van elk materiaal bijhoudt. In checkers duren de '
+                      f'winsten veel langer dan in het internationale dammen: met 12 stukken {last} ply tegen 111, met 11 '
+                      f'stukken {prev} tegen 111. Een dam zet in checkers maar één veld.</p>',
+                      f'<p>Per number of pieces the position with the longest win under perfect play, in plies (half moves), '
+                      f'for the side to move, from the statistics the build of every material keeps. In checkers the wins '
+                      f'take much longer than in international draughts: with 12 pieces {last} plies against 111, with 11 '
+                      f'pieces {prev} against 111. A king in checkers moves one square only.</p>')
+        body = [intro,
                 f'<table class="tbl"><tr><th>{t("Stukken", "Pieces")}</th><th>{t("Langste winst (ply)", "Longest win (plies)")}</th>'
                 f'<th>{t("Stelling", "Position")}</th></tr>{"".join(rows)}</table>',
-                '<div class="grid">' + ''.join(figs) + '</div>']
-        if played:
-            body += [t('<h2>De winnende lijnen</h2><p>Perfect spel tot het einde van de partij: de winnaar kiest steeds de '
-                       'snelste winst, de verliezer het taaiste verlies. Klik op een zet om de lijn op het grote bord na te '
-                       'spelen.</p>',
-                       '<h2>The winning lines</h2><p>Perfect play to the end of the game: the winner always takes the fastest '
-                       'win, the loser the slowest loss. Click a move to replay the line on the large board.</p>'), *played]
-        self.write('longest.html', '\n'.join(body), pg)
+                '<div class="grid">' + ''.join(figs) + '</div>',
+                t('<h2>De winnende lijnen</h2><p>Perfect spel tot het einde van de partij: de winnaar kiest steeds de '
+                  'snelste winst, de verliezer het taaiste verlies. Klik op een zet om de lijn op het grote bord na te '
+                  'spelen.</p>',
+                  '<h2>The winning lines</h2><p>Perfect play to the end of the game: the winner always takes the fastest '
+                  'win, the loser the slowest loss. Click a move to replay the line on the large board.</p>'), *played]
+        self.write(G['longest'], '\n'.join(body), pg)
 
-    def international(self):
-        pg = self.page()
-        fig, i0 = pg.diagram(START, self.t('de beginstand, wit aan zet', 'the start position, white to move'))
-        v0, legal0 = self.o.analyse(START)
-        body = [fig, self.t(
-                '<p>De beginstand is <strong>remise</strong>. Alle vijf eerste zetten van wit houden remise. Hieronder de '
-                'volledige openingsboom tot 4 ply: elke zet met zijn waarde, sterkste eerst; klik op een zet om de '
-                'stelling te zien. De waarden komen rechtstreeks uit de databases, die elke stelling met hooguit 12 stukken '
-                'bevatten, met de exacte afstand tot het einde.</p>',
-                '<p>The start position is a <strong>draw</strong>. All five first moves of white keep the draw. Below, the '
-                'complete opening tree to 4 plies: every move with its value, strongest first; click a move to see the '
-                'position. The values come straight from the databases, which hold every position with at most 12 '
-                'pieces, with the exact distance to the end.</p>'),
+    def tree(self, game):
+        """the complete opening tree to TREE_PLIES plies, strongest move first, and under every move at 3 plies the main
+        lines (fastest win, longest defence) of its won or lost replies to the end of the game"""
+        t, G = self.t, GAMES[game]
+        o = self.oracles[game]
+        start, first = G['start'], G['first']
+        o.tree(start, TREE_PLIES)
+        leaves = [m4[2] for m1 in o.analyse(start)[1] for m2 in o.analyse(m1[2])[1] for m3 in o.analyse(m2[2])[1]
+                  for m4 in o.analyse(m3[2])[1]]
+        o.lines(leaves)
+        pg = self.page(game)
+        side0 = t('wit', 'white') if first == 'W' else t('zwart', 'black')
+        fig, i0 = pg.diagram(start, t(f'de beginstand, {side0} aan zet', f'the start position, {side0} to move'))
+        v0, legal0 = o.analyse(start)
+        nd = sum(1 for f in leaves if o.analyse(f)[0] != 'D')
+        if game == 'international':
+            intro = t('<p>De beginstand is <strong>remise</strong>. Alle vijf eerste zetten van wit houden remise.',
+                      '<p>The start position is a <strong>draw</strong>. All five first moves of white keep the draw.')
+        else:
+            keep = [m for m in legal0 if m[1] == 'D']
+            intro = t(f'<p>In checkers begint zwart. De beginstand is <strong>remise</strong>; {len(keep)} van de '
+                      f'{len(legal0)} eerste zetten van zwart houden remise. Verder gelden de checkersregels: een dam zet '
+                      f'één veld, een schijf slaat alleen vooruit, en slaan is verplicht maar zonder meerslag: elke slag mag.',
+                      f'<p>In checkers black moves first. The start position is a <strong>draw</strong>; {len(keep)} of the '
+                      f'{len(legal0)} first moves of black keep the draw. The other rules are those of checkers: a king '
+                      f'moves one square, a man captures forwards only, and capturing is compulsory but without the '
+                      f'majority rule: any capture may be chosen.')
+        body = [fig, intro + t(
+                f' Hieronder de volledige openingsboom tot 4 ply: elke zet met zijn waarde, sterkste eerst; klik op een zet '
+                f'om de stelling te zien. Onder elke zet op 3 ply staan, uitklapbaar, de hoofdvarianten van zijn gewonnen '
+                f'en verloren antwoorden tot het einde van de partij: de winnaar kiest steeds de snelste winst, de '
+                f'verliezer het taaiste verlies ({nd} van de {len(leaves)} stellingen op 4 ply). De waarden komen '
+                f'rechtstreeks uit de databases, die elke stelling met hooguit 12 stukken bevatten, met de exacte afstand '
+                f'tot het einde.</p>',
+                f' Below, the complete opening tree to 4 plies: every move with its value, strongest first; click a move to '
+                f'see the position. Under every move at 3 plies, folded, are the main lines of its won and lost replies to '
+                f'the end of the game: the winner always takes the fastest win, the loser the slowest loss ({nd} of the '
+                f'{len(leaves)} positions at 4 plies). The values come straight from the databases, which hold every '
+                f'position with at most 12 pieces, with the exact distance to the end.</p>'),
                 '<div class="optree">']
         key = lambda m: re.sub(r'[^0-9]+', '-', m[0]).strip('-')
         lab = lambda m: pg.label('6x6', m)
@@ -210,25 +272,37 @@ class Site:
             k1 = key(m1)
             body.append(f'<h3 id="t-{k1}"><a class="m1" href="#" data-i="{i1}">1. {lab(m1)}</a> '
                         f'<span class="val">{m1[1]}</span></h3>')
-            for m2 in self.o.analyse(m1[2])[1]:
+            for m2 in o.analyse(m1[2])[1]:
                 i2 = pg.child(i1, m2)
                 body.append(f'<p class="t2" id="t-{k1}-{key(m2)}"><a class="m1" href="#" data-i="{i2}">1. … {lab(m2)}</a> '
                             f'<span class="val">{m2[1]}</span></p><ul class="t3">')
-                for m3 in self.o.analyse(m2[2])[1]:
+                for m3 in o.analyse(m2[2])[1]:
                     i3 = pg.child(i2, m3)
-                    rep4 = [f'<a class="m2" href="#" data-i="{pg.child(i3, m4)}">2. … {lab(m4)}</a> '
-                            f'<span class="val">{m4[1]}</span>' for m4 in self.o.analyse(m3[2])[1]]
-                    body.append(f'<li><a class="m1" href="#" data-i="{i3}">2. {lab(m3)}</a> <span class="val">{m3[1]}</span>'
-                                + (' — ' + ', '.join(rep4) if rep4 else '') + '</li>')
+                    rep4, pvs = [], []
+                    for m4 in o.analyse(m3[2])[1]:
+                        i4 = pg.child(i3, m4)
+                        rep4.append(f'<a class="m2" href="#" data-i="{i4}">2. … {lab(m4)}</a> <span class="val">{m4[1]}</span>')
+                        if m4[1] != 'D':
+                            plies = int(m4[1][1:]) - 1
+                            html = pg.moves(m4[2], [], 3, m4[2][0] != first, 'm2', start=i4, extend=plies, nbook=0)[0] if plies else ''
+                            pvs.append(f'<p class="line"><a class="m2" href="#" data-i="{i4}">2. … {lab(m4)}</a> '
+                                       f'<span class="val">{m4[1]}</span> {html}</p>')
+                    li = (f'<li><a class="m1" href="#" data-i="{i3}">2. {lab(m3)}</a> <span class="val">{m3[1]}</span>'
+                          + (' — ' + ', '.join(rep4) if rep4 else ''))
+                    if pvs:
+                        li += (f'<details class="onpage pv"><summary>{t("hoofdvarianten", "main lines")} ({len(pvs)})</summary>'
+                               + ''.join(pvs) + '</details>')
+                    body.append(li + '</li>')
                 body.append('</ul>')
         body.append('</div>')
-        body.append(self.t('<p>De randslag-opening 1. 13-11 6-8 2. 11×6 2×9, het onderwerp van hoofdstuk 7 van '
-                           '<em>Strategie der 36 velden</em>, staat in deze boom onder <a href="#t-13-11-6-8">1. 13-11 6-8</a>; '
-                           'de controle van dat boek heeft <a href="../../strategie_der_36_velden/h7.html">een eigen site</a>.</p>',
-                           '<p>The edge-capture opening 1. 13-11 6-8 2. 11×6 2×9, the subject of chapter 7 of <em>Strategie '
-                           'der 36 velden</em>, is in this tree under <a href="#t-13-11-6-8">1. 13-11 6-8</a>; the check of '
-                           'that book has <a href="../strategie_der_36_velden/en/h7.html">a site of its own</a>.</p>'))
-        self.write('international.html', '\n'.join(body), pg)
+        if game == 'international':
+            body.append(self.t('<p>De randslag-opening 1. 13-11 6-8 2. 11×6 2×9, het onderwerp van hoofdstuk 7 van '
+                               '<em>Strategie der 36 velden</em>, staat in deze boom onder <a href="#t-13-11-6-8">1. 13-11 6-8</a>; '
+                               'de controle van dat boek heeft <a href="../../strategie_der_36_velden/h7.html">een eigen site</a>.</p>',
+                               '<p>The edge-capture opening 1. 13-11 6-8 2. 11×6 2×9, the subject of chapter 7 of <em>Strategie '
+                               'der 36 velden</em>, is in this tree under <a href="#t-13-11-6-8">1. 13-11 6-8</a>; the check of '
+                               'that book has <a href="../strategie_der_36_velden/en/h7.html">a site of its own</a>.</p>'))
+        self.write(G['tree'], '\n'.join(body), pg)
 
     def history(self):
         pg = self.page()
@@ -305,7 +379,6 @@ class Site:
 
     def status(self):
         self.write('status.html', self.strength(), self.page())
-        self.longest()
 
     def towards12(self):
         t = self.t
@@ -668,26 +741,26 @@ def DTM_TEXT(site, raw):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('engine')
-    ap.add_argument('--db', default=str(ROOT / 'data' / '6x6_le9.db'))
-    ap.add_argument('--attach', default=str(ROOT / 'data' / '6x6_10.dtm'))
-    ap.add_argument('--store', help='the unit store of units_6x6.py (e.g. data/units), instead of --db/--attach')
+    ap.add_argument('project', help='the database project with toolchain/bin/<rules>-6x6-tbgen and build/<rules>-6x6')
     ap.add_argument('--out', default=str(ROOT / '_site' / '6x6_is_strongly_solved'))
     args = ap.parse_args()
-    eng = Engine(args.engine, 10, args.db, args.attach, store=args.store)
+    proj = Path(args.project)
+    oracles = {g: TbOracle(proj / 'toolchain' / 'bin' / f'{g}-6x6-tbgen', proj / 'build' / f'{g}-6x6') for g in GAMES}
     for lang in ('en', 'nl'):
         out = Path(args.out) / ('' if lang == 'en' else 'nl')
         out.mkdir(parents=True, exist_ok=True)
         for f in out.glob('*.html'):
             f.unlink()
-        site = Site(eng, out, lang)
+        site = Site(oracles, out, lang)
         site.index()
-        site.international()
+        for g in GAMES:
+            site.tree(g)
+            site.longest(g)
         site.history()
         site.status()
         site.towards12()
         site.compression()
-        print(f'{lang}: done', file=sys.stderr)
+        print(f'{lang}: done ({sum(o.calls for o in oracles.values())} probe calls)', file=sys.stderr)
 
 
 if __name__ == '__main__':

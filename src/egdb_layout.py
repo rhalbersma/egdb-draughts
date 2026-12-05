@@ -277,8 +277,9 @@ def successors(m):
 
 
 def name(m):
+    """the store's name, as tbgen's probe_name and plan: pieces-white-black-white men-black men, e.g. 12-06-06-03-03"""
     wm, wk, bm, bk = m
-    return f'{wm + wk:02}-{bm + bk:02}-{wm:02}-{bm:02}'
+    return f'{wm + wk + bm + bk:02}-{wm + wk:02}-{bm + bk:02}-{wm:02}-{bm:02}'
 
 
 def layout(board, m, max_pos, kings_symmetry, ram_pos=None):
@@ -613,10 +614,10 @@ def main():
     if b_:
         estimate(a, b_, board, ms, plan, positions, canon, refine, max_pos, cost, sides, serial, claim)
     if a.materials:
-        print(f'{"material":12} {"positions":>10} {"granularity":13} {"groups":>10} {"largest":>10} {"MB":>8} {"start":>5} {"levels":>6}')
+        print(f'{"material":14} {"positions":>10} {"granularity":13} {"groups":>10} {"largest":>10} {"MB":>8} {"start":>5} {"levels":>6}')
         for m in sorted(ms, key=lambda m: (start(m), name(m))):
             gran, groups, largest, uf = plan[m]
-            print(f'{name(m):12} {count(positions[m]):>10} {gran:13} {sum(len(v) for v in groups.values()):>10,} {count(largest):>10} '
+            print(f'{name(m):14} {count(positions[m]):>10} {gran:13} {sum(len(v) for v in groups.values()):>10,} {count(largest):>10} '
                   f'{largest * cost / 1e6:>8.0f} {start(m):>5} {span(m):>6}' + ('  does not fit' if uf else ''))
 
 

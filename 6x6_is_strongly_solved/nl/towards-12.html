@@ -76,10 +76,20 @@ details.onpage a { margin-right: 12px; white-space: nowrap; }
   max-width: 1180px; margin: 0 auto; padding: 24px 16px 64px; }
 .side { position: sticky; top: calc(var(--hh, 44px) + 16px); align-self: start; }
 #board svg { width: 100%; height: auto; display: block; border-radius: 4px; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
-.buttons { display: flex; gap: 8px; margin: 10px 0; }
+.buttons { display: flex; gap: 8px; margin: 10px 0; position: relative; }
+.bmenu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 5; min-width: 240px; padding: 4px; background: var(--bg);
+  border: 1px solid var(--rule); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.18); font: 14px system-ui, sans-serif; }
+.bmenu[hidden] { display: none; }
+.buttons .bmenu button { display: flex; align-items: center; gap: 10px; width: 100%; flex: none; padding: 6px 8px; font: inherit;
+  text-align: left; border: 0; border-radius: 6px; background: none; }
+.buttons .bmenu button:hover { background: var(--panel); }
+.buttons .bmenu button.on { background: var(--active); }
+.bmenu .ic { display: inline-flex; justify-content: center; min-width: 40px; font-size: 13px; }
+.bmenu .ic svg { width: 14px; height: 14px; fill: currentColor; }
 .buttons button { flex: 1; padding: 6px 0; font: 16px system-ui, sans-serif; color: var(--fg); background: var(--panel);
   border: 1px solid var(--rule); border-radius: 6px; cursor: pointer; }
 .buttons button:hover { border-color: var(--muted); }
+.buttons button.on { background: var(--active); }
 .buttons button svg { width: 14px; height: 14px; display: block; margin: 0 auto; fill: currentColor; }
 /* tooltips above the buttons, in the language of the page */
 .buttons button { position: relative; }
@@ -160,6 +170,16 @@ pre.tbl { font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; background: 
 table.tbl { border-collapse: collapse; font: 14px/1.4 system-ui, sans-serif; margin: 10px 0; display: block; max-width: 100%; overflow-x: auto; }   /* a wide table scrolls within itself, the page keeps the width of the screen */
 table.tbl th, table.tbl td { border-bottom: 1px solid var(--rule); padding: 4px 10px 4px 0; text-align: left; vertical-align: top; }
 table.tbl th { color: var(--muted); font-weight: 600; }
+table.results th, table.results td { text-align: center; padding: 4px 8px; white-space: nowrap; }   /* results per board: numbers in aligned columns */
+.res-win, .res-diag, .res-draw { padding: 1px 5px; border-radius: 4px; }   /* results: the default hues of ggplot2 as light backgrounds */
+.res-win { background: rgba(0, 186, 56, 0.22); }     /* #00BA38: won */
+.res-diag { background: rgba(97, 156, 255, 0.28); }  /* #619CFF: won with the long diagonal(s) */
+.res-draw { background: rgba(248, 118, 109, 0.28); } /* #F8766D: drawn */
+.v-win, .v-draw, .v-loss { padding: 0 4px; border-radius: 4px; color: var(--fg); }   /* values for the mover, same hues */
+.v-win { background: rgba(0, 186, 56, 0.22); }      /* won */
+.v-draw { background: rgba(97, 156, 255, 0.28); }   /* drawn */
+.v-loss { background: rgba(248, 118, 109, 0.28); }  /* lost */
+.panel .v-win, .panel .v-draw, .panel .v-loss { padding: 0 4px; }
 .hub { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin: 20px 0; }
 .hub a.card { display: block; border: 1px solid var(--rule); border-radius: 8px; padding: 14px 16px; background: var(--panel);
   color: var(--fg); text-decoration: none; }
@@ -185,7 +205,7 @@ table.tbl th { color: var(--muted); font-weight: 600; }
 </style>
 </head>
 <body>
-<header><a class="brand" href="index.html">6×6 Is Strongly Solved</a><details class="menu"><summary>Hoofdstukken</summary><nav class="menu-panel"><a href="index.html">Overzicht</a><div class="mh">De opgeloste beginstand</div><a href="international.html">De openingsboom tot 4 ply</a><div class="mh">Eerdere oplossingen</div><a href="history.html">Perft en een zoektocht (2009, 2011)</a><a href="van-horssen.html">Van Horssen (2016–2018)</a><div class="mh">Sterk opgelost</div><a href="status.html">Elke stelling tot en met 12 stukken</a><a href="longest.html">De langste winst per aantal stukken</a><div class="mh">De databases tot en met 12 stukken</div><a href="towards-12.html" aria-current="page">Omvang en bouw</a><a href="compression.html">Hoe goed comprimeren de databases?</a></nav></details><a href="../../nl/index.html">Alle sites</a><span class="langs"><span class="flag cur" title="Nederlands" aria-current="true"><svg viewBox="0 0 9 6" aria-hidden="true"><rect width="9" height="6" fill="#21468B"/><rect width="9" height="4" fill="#fff"/><rect width="9" height="2" fill="#AE1C28"/></svg></span><a class="flag" href="../towards-12.html" hreflang="en" lang="en" data-setlang="en" title="English" aria-label="English"><svg viewBox="0 0 60 30" aria-hidden="true"><clipPath id="uk-t"><path d="M30,15h30v15zv15h-30zh-30v-15zv-15h30z"/></clipPath><path d="M0,0v30h60v-30z" fill="#012169"/><path d="M0,0L60,30M60,0L0,30" stroke="#fff" stroke-width="6"/><path d="M0,0L60,30M60,0L0,30" clip-path="url(#uk-t)" stroke="#C8102E" stroke-width="4"/><path d="M30,0v30M0,15h60" stroke="#fff" stroke-width="10"/><path d="M30,0v30M0,15h60" stroke="#C8102E" stroke-width="6"/></svg></a></span></header>
+<header><a class="brand" href="index.html">6×6 Is Strongly Solved</a><details class="menu"><summary>Hoofdstukken</summary><nav class="menu-panel"><a href="index.html">Overzicht</a><div class="mh">Internationaal dammen</div><a href="international.html">De openingsboom tot 4 ply</a><a href="longest.html">De langste winst per aantal stukken</a><div class="mh">Checkers</div><a href="checkers.html">De openingsboom tot 4 ply</a><a href="checkers-longest.html">De langste winst per aantal stukken</a><div class="mh">Eerdere oplossingen (internationaal dammen)</div><a href="history.html">Perft en een zoektocht (2009, 2011)</a><a href="van-horssen.html">Van Horssen (2016–2018)</a><div class="mh">Sterk opgelost</div><a href="status.html">Elke stelling tot en met 12 stukken</a><div class="mh">De databases tot en met 12 stukken</div><a href="towards-12.html" aria-current="page">Omvang en bouw</a><a href="compression.html">Hoe goed comprimeren de databases?</a></nav></details><a href="../../nl/index.html">Alle sites</a><span class="langs"><span class="flag cur" title="Nederlands" aria-current="true"><svg viewBox="0 0 9 6" aria-hidden="true"><rect width="9" height="6" fill="#21468B"/><rect width="9" height="4" fill="#fff"/><rect width="9" height="2" fill="#AE1C28"/></svg></span><a class="flag" href="../towards-12.html" hreflang="en" lang="en" data-setlang="en" title="English" aria-label="English"><svg viewBox="0 0 60 30" aria-hidden="true"><clipPath id="uk-t"><path d="M30,15h30v15zv15h-30zh-30v-15zv-15h30z"/></clipPath><path d="M0,0v30h60v-30z" fill="#012169"/><path d="M0,0L60,30M60,0L0,30" stroke="#fff" stroke-width="6"/><path d="M0,0L60,30M60,0L0,30" clip-path="url(#uk-t)" stroke="#C8102E" stroke-width="4"/><path d="M30,0v30M0,15h60" stroke="#fff" stroke-width="10"/><path d="M30,0v30M0,15h60" stroke="#C8102E" stroke-width="6"/></svg></a></span></header>
 <div class="wrap">
   <aside class="side">
     <div id="board"></div>
@@ -195,18 +215,22 @@ table.tbl th { color: var(--muted); font-weight: 600; }
       <button id="play" data-tip="Variant afspelen / pauzeren" aria-label="Variant afspelen / pauzeren"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11L13.5 8z"/></svg></button>
       <button id="fwd" data-tip="Volgende stelling (→)" aria-label="Volgende stelling (→)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 2.5 11 8l-5.5 5.5" fill="none" stroke="currentColor" stroke-width="2.2"/></svg></button>
       <button id="end" data-tip="Einde van de variant (End)" aria-label="Einde van de variant (End)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3v10l9-5z"/><rect x="12" y="3" width="2" height="10"/></svg></button>
-      <button id="nums" data-tip="Veldnamen op het bord aan/uit" aria-label="Veldnamen op het bord aan/uit">#</button>
-      <button id="nota" data-tip="Wissel tussen numerieke (1, 2, …) en algebraïsche (a1, b2, …) notatie" aria-label="Wissel tussen numerieke (1, 2, …) en algebraïsche (a1, b2, …) notatie">1…18</button>
+      <button id="more" data-tip="Bordinstellingen" aria-label="Bordinstellingen" aria-haspopup="true" aria-expanded="false"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="2" rx="1"/><rect x="2" y="7" width="12" height="2" rx="1"/><rect x="2" y="11" width="12" height="2" rx="1"/></svg></button>
+      <div class="bmenu" id="bmenu" role="menu" hidden>
+        <button id="flip" role="menuitemcheckbox"><span class="ic"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 6.5A5.2 5.2 0 0 0 3.6 4.4M3 9.5a5.2 5.2 0 0 0 9.4 2.1" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M1.6 2.2 2.4 7l4.4-1.9zM14.4 13.8 13.6 9l-4.4 1.9z"/></svg></span>Draai het bord</button>
+        <button id="nums" role="menuitemcheckbox"><span class="ic">#</span>Veldnamen op het bord aan/uit</button>
+        <button id="nota" role="menuitem"><span class="ic" id="notalab">1…18</span>Wissel tussen numerieke (1, 2, …) en algebraïsche (a1, b2, …) notatie</button>
+      </div>
     </div>
     <div class="panel" id="panel"></div>
   </aside>
   <main>
-<nav class="pager pager-top"><a href="longest.html">← De langste winst per aantal stukken</a><a href="compression.html">Hoe goed comprimeren de databases? →</a></nav>
+<nav class="pager pager-top"><a href="status.html">← Elke stelling tot en met 12 stukken</a><a href="compression.html">Hoe goed comprimeren de databases? →</a></nav>
 <p class="src">De databases tot en met 12 stukken</p><h1>Omvang en bouw</h1>
 <p>De databases tot en met 12 stukken bevatten elke legale stelling met hooguit 6 stukken per kant. Het aantal, met wit aan zet (tot en met 8 stukken precies de aantallen van Van Horssen):</p>
 <table class="tbl"><tr><th>Stukken</th><th>Stellingen (hooguit 6 per kant)</th><th>Cumulatief</th></tr><tr><td>≤ 10</td><td>18.379.036.017</td><td>18.379.036.017</td></tr><tr><td>11</td><td>22.071.836.160</td><td>40.450.872.177</td></tr><tr><td>12</td><td>23.385.567.744</td><td>63.836.439.921</td></tr></table>
 <h2>Geheugen</h2><p>Gebouwd wordt per slice: de schijven liggen vast, alleen de dammen variëren. De grootste slice is 6 dammen tegen 6, met 17.153.136 stellingen: bij 2 bits per stelling ruim 4 MB. Het geheugen voor het bouwen zelf is dus geen probleem. Het probleem is het snel opzoeken in de andere databases, bij slagen, schijfzetten en promoties: tot en met 11 stukken is dat ongecomprimeerd zo'n 10 GB, tot en met 12 stukken 16 GB. Daarom moeten de databases gecomprimeerd worden, met willekeurige toegang; zie de <a href="compression.html">volgende sectie</a>.</p><h2>De bouw</h2><p>Gebouwd eenheid voor eenheid (n stukken, waarvan m schijven) met <a href="https://github.com/rhalbersma/egdb-draughts/blob/main/strongly_solving_6x6/international/units_6x6.py"><code>units_6x6.py</code></a>: bouwen, elke stelling controleren tegen zijn opvolgers, comprimeren (zstd -19, blokken van 4 KiB), elk blok vergelijken met de ongecomprimeerde waarden en het controlegetal berekenen. Alle 88 eenheden tot en met 12 stukken samen kostten 26 uur en 37 minuten op 10 cores (Xeon E5-1650 v4, in een virtuele machine). Dat kan op één machine.</p>
-<nav class="pager"><a href="longest.html">← De langste winst per aantal stukken</a><a href="compression.html">Hoe goed comprimeren de databases? →</a></nav>
+<nav class="pager"><a href="status.html">← Elke stelling tot en met 12 stukken</a><a href="compression.html">Hoe goed comprimeren de databases? →</a></nav>
 <p class="src credit">De vorm van de analyses is ontleend aan die van Wieger Wesselink op <a href="https://10x10.org">10x10.org</a>.</p>
 <p class="legend">Klik op een zet om de stelling op het grote bord te zien; ‹ › (of de pijltjestoetsen) lopen door de variant, ⏮︎ ⏭︎ springen naar het begin en het einde, ▶︎ speelt hem af. Waarden gelden voor de partij aan zet; bij een zet voor wie hem doet, met n het aantal ply tot het einde van de partij, de zet meegeteld: W = winst (oneven), L = verlies (even), D = remise. <span style="color:var(--link);font-weight:600">Blauw</span> = hoofdvariant, <span style="color:var(--m2)">groen</span> = zijvariant, <em>cursief</em> = voortzetting van de database, <span class="q">?</span> = zet die volgens de database het resultaat verandert, met tussen [ ] de betere zet of de weerlegging (<span style="color:var(--db)">≡</span> = terug naar de stelling vóór die zet), <span style="color:var(--only)">*</span> = enige zet die de winst of de remise behoudt. De knop # zet de veldnamen op het grote bord aan of uit; de knop met het bereik van de veldnamen (bv. 1…18 of a1…f6 op 6×6) wisselt tussen numerieke en algebraïsche notatie, ook in de tekst.</p>
   </main>
@@ -224,7 +248,8 @@ const POS = [];
 const UI = {"white": "wit", "black": "zwart", "tomove": "aan zet", "nomoves": "geen zetten: verloren"};
 const GEOMS = {"6x6":{"w":6,"h":6,"sq":{"1":[1,5],"2":[3,5],"3":[5,5],"4":[0,4],"5":[2,4],"6":[4,4],"7":[1,3],"8":[3,3],"9":[5,3],"10":[0,2],"11":[2,2],"12":[4,2],"13":[1,1],"14":[3,1],"15":[5,1],"16":[0,0],"17":[2,0],"18":[4,0]},"lake":[],"pref":"num"}};
 // notation: 'std' = the standard notation of each board (numeric on 6x6, 8x8 checkers and 10x10), or 'num' / 'alg'
-let cur = 0, showNums = true, timer = null, notation = 'std';
+let cur = 0, showNums = true, timer = null, notation = 'std', flipped = false;
+try { flipped = localStorage.getItem('flipped') === '1'; } catch (e) {}
 try { const n = localStorage.getItem('notation-v2'); if (n === 'num' || n === 'alg') notation = n; } catch (e) {}
 const nt = gid => notation === 'std' ? ((GEOMS[gid] || {}).pref || 'num') : notation;
 
@@ -243,14 +268,16 @@ function parse(fen) {
 
 // board geometry: GEOMS[id] = {w, h, sq: {pdn: [file, rank]}, lake: [[file, rank]], alg: bool}
 // rank 0 is the bottom row; every playable or removed square is a dark square
-function svg(fen, last, nums, gid) {
+// flip: the board turned 180 degrees (the large board only)
+function svg(fen, last, nums, gid, flip) {
   const G = GEOMS[gid], cells = parse(fen), hl = new Set(last || []);
   const at = {};
   for (const [n, [f, r]] of Object.entries(G.sq)) at[f + ',' + r] = +n;
   const lake = new Set((G.lake || []).map(([f, r]) => f + ',' + r));
   let s = `<svg viewBox="0 0 ${G.w} ${G.h}" xmlns="http://www.w3.org/2000/svg">`;
   for (let y = 0; y < G.h; y++) for (let c = 0; c < G.w; c++) {
-    const key = c + ',' + (G.h - 1 - y), sq = at[key];
+    const fc = flip ? G.w - 1 - c : c, fr = flip ? y : G.h - 1 - y;    // the file and rank shown at column c, row y
+    const key = fc + ',' + fr, sq = at[key];
     if (lake.has(key)) {
       s += `<rect x="${c}" y="${y}" width="1" height="1" fill="var(--lake)"/>`;
       continue;
@@ -259,7 +286,7 @@ function svg(fen, last, nums, gid) {
     if (!sq) continue;
     if (hl.has(sq)) s += `<rect x="${c}" y="${y}" width="1" height="1" fill="var(--hl)" opacity=".55"/>`;
     if (nums) {
-      const t = nt(gid) === 'alg' ? String.fromCharCode(97 + c) + (G.h - y) : sq;
+      const t = nt(gid) === 'alg' ? String.fromCharCode(97 + fc) + (fr + 1) : sq;
       s += `<text x="${c + .06}" y="${y + .22}" font-size=".19" font-family="system-ui,sans-serif" fill="var(--num)">${t}</text>`;
     }
     const p = cells[sq];
@@ -277,24 +304,32 @@ function svg(fen, last, nums, gid) {
   return s + '</svg>';
 }
 
+// a value W<n>, D or L<n> in the colours of the result tables (other values as they are)
+function vspan(v) {
+  const c = /^[WDL]\d*$/.test(v) ? { W: 'v-win', D: 'v-draw', L: 'v-loss' }[v[0]] : '';
+  return c ? `<span class="${c}">${v}</span>` : v;
+}
+
 function go(i) {
   if (i === null || i === undefined || i < 0 || i >= POS.length) return;
   cur = i;
   const p = POS[i];
-  document.getElementById('board').innerHTML = svg(p.f, p.last, showNums, p.g);
-  document.getElementById('nota').textContent = notaLabel(p.g);
+  document.getElementById('board').innerHTML = svg(p.f, p.last, showNums, p.g, flipped);
+  document.getElementById('flip').classList.toggle('on', flipped);
+  document.getElementById('notalab').textContent = notaLabel(p.g);
+  document.getElementById('nums').classList.toggle('on', showNums);
   document.querySelectorAll('a.cur').forEach(a => a.classList.remove('cur'));
   document.querySelectorAll(`a[data-i="${i}"]`).forEach(a => a.classList.add('cur'));
   const side = p.f[0] === 'W' ? UI.white : UI.black;
   const next = p.next !== null ? POS[p.next].f : null;
-  let h = `<div class="stm">${side} ${UI.tomove}: ${p.v}</div>`;
+  let h = `<div class="stm">${side} ${UI.tomove}: ${vspan(p.v)}</div>`;
   if (!p.m.length) h += `<div>${UI.nomoves}</div>`;
   h += '<table>';
   for (const [num, alg, v, j] of p.m) {
     const n = nt(p.g) === 'alg' ? alg : num;
     const played = j !== null && j !== undefined && POS[j].f === next;
     const mv = j !== null && j !== undefined ? `<a href="#" data-go="${j}">${n}</a>` : n;
-    h += `<tr class="${played ? 'played' : ''}"><td>${mv}</td><td>${v}</td></tr>`;
+    h += `<tr class="${played ? 'played' : ''}"><td>${mv}</td><td>${vspan(v)}</td></tr>`;
   }
   document.getElementById('panel').innerHTML = h + '</table>';
 }
@@ -316,6 +351,16 @@ document.getElementById('end').onclick = () => { stop(); go(lineEnd()); };
 document.getElementById('back').onclick = () => { stop(); go(POS[cur].prev); };
 document.getElementById('fwd').onclick = () => { stop(); go(POS[cur].next); };
 document.getElementById('nums').onclick = () => { showNums = !showNums; go(cur); };
+function toggleFlip() {
+  flipped = !flipped;
+  try { localStorage.setItem('flipped', flipped ? '1' : '0'); } catch (e) {}
+  go(cur);
+}
+document.getElementById('flip').onclick = toggleFlip;
+const bmenu = document.getElementById('bmenu'), more = document.getElementById('more');
+function menu(open) { bmenu.hidden = !open; more.setAttribute('aria-expanded', open); more.classList.toggle('on', open); }
+more.onclick = e => { e.stopPropagation(); menu(bmenu.hidden); };
+document.addEventListener('click', e => { if (!bmenu.hidden && !bmenu.contains(e.target) && e.target !== more) menu(false); });
 // the label of the notation button: the range of square names of the board on display, e.g. 1…18 or a1…f6
 function notaLabel(gid) {
   const G = GEOMS[gid];
@@ -339,7 +384,7 @@ document.addEventListener('click', e => {
   document.querySelectorAll('details.menu[open]').forEach(m => { if (!m.contains(e.target)) m.removeAttribute('open'); });
 });
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') document.querySelectorAll('details.menu[open]').forEach(m => m.removeAttribute('open'));
+  if (e.key === 'Escape') { document.querySelectorAll('details.menu[open]').forEach(m => m.removeAttribute('open')); menu(false); }
   if (e.key === 'ArrowLeft') { stop(); go(POS[cur].prev); }
   if (e.key === 'ArrowRight') { stop(); go(POS[cur].next); }
   if (e.key === 'Home') { e.preventDefault(); stop(); go(lineStart()); }

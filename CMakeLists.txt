@@ -113,6 +113,16 @@ egdb_board(itbver tbgen/tbgen.cpp 6 6 0)
 target_compile_definitions(itbver PRIVATE EGDB_TBVER=1)
 egdb_board(ctbver tbgen/tbgen.cpp 6 6 1)
 target_compile_definitions(ctbver PRIVATE EGDB_TBVER=1)
+# the objectives (see tbgen.cpp): the same rules, another end of the game. Giveaway (1): the side without moves wins;
+# breakthrough (2): the first to promote wins
+egdb_board(itbgen_giveaway tbgen/tbgen.cpp 6 6 0)
+target_compile_definitions(itbgen_giveaway PRIVATE EGDB_OBJECTIVE=1)
+egdb_board(itbver_giveaway tbgen/tbgen.cpp 6 6 0)
+target_compile_definitions(itbver_giveaway PRIVATE EGDB_TBVER=1 EGDB_OBJECTIVE=1)
+egdb_board(itbgen_breakthrough tbgen/tbgen.cpp 6 6 0)
+target_compile_definitions(itbgen_breakthrough PRIVATE EGDB_OBJECTIVE=2)
+egdb_board(itbver_breakthrough tbgen/tbgen.cpp 6 6 0)
+target_compile_definitions(itbver_breakthrough PRIVATE EGDB_TBVER=1 EGDB_OBJECTIVE=2)
 
 # the same programs on the full boards: English checkers on 8x8 and international draughts on 10x10 (egdb_* for its
 # perft and the slice solver that tbgen's checkall compares with)

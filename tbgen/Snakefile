@@ -98,6 +98,9 @@ STATS = 'stats' if str(config.get('stats', 0)) not in ('0', 'false', 'False') el
 # none: without one, every material is built in both colours)
 _board = subprocess.run([ENGINE, 'board'], capture_output=True, text=True, check=True).stdout.split()
 MIRROR = 'mirror=none' not in _board
+# the objective (`<engine> board` says which): breakthrough ends the game at the first promotion, so only the materials
+# of men exist and a promotion leads into none
+BREAKTHROUGH = 'objective=breakthrough' in _board
 
 
 def in_run(m):
@@ -118,7 +121,8 @@ def canonical(m):
 MATERIALS = [(wm, wk, bm, bk)
              for wm in range(N + 1) for wk in range(N + 1 - wm) for bm in range(N + 1 - wm - wk)
              for bk in range(N + 1 - wm - wk - bm)
-             if 0 < wm + wk and 0 < bm + bk and in_run((wm, wk, bm, bk)) and stored((wm, wk, bm, bk))]
+             if 0 < wm + wk and 0 < bm + bk and in_run((wm, wk, bm, bk)) and stored((wm, wk, bm, bk))
+             and not (BREAKTHROUGH and wk + bk > 0)]
 
 
 def name(m):                                                           # (wm, wk, bm, bk) -> np-wp-bp-wm-bm
@@ -150,6 +154,8 @@ def deps(m):
             if 0 < i + j < wm + wk:
                 out.add((wm - i, wk - j, bm, bk))
                 if bm > 0: out.add((wm - i, wk - j, bm - 1, bk + 1))
+    if BREAKTHROUGH:
+        out = {d for d in out if d[1] == 0 and d[3] == 0}               # a promotion ends the game: no material with a king
     return sorted({canonical(d) for d in out} - {m})
 
 

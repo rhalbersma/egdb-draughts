@@ -10,6 +10,7 @@ Bestanden:
 |---|---|
 | `README.md` | deze uitleg, met de tellingen |
 | `controle/` | de scripts: de lijst, de controle dat S₀ gesloten is, de tellingen |
+| `ring2.html` | de 21 verloren standen met de zwarte dam in ring 2, als bordjes met hun verlieslengte (open in een browser) |
 | `verloren_zwart_aan_zet.txt` | (gemaakt, niet in de repo) alle verloren standen met zwart aan zet, in zes groepen, per groep van lang naar kort |
 
 De lijst en de tellingen opnieuw maken, vanuit de map van egdb-draughts (de database van drie dammen tegen één als tekst, enkele seconden):

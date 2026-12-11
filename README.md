@@ -585,7 +585,7 @@ python3 strategie_der_36_velden/site.py build/egdb_6x6 --store data/units
 ```
 
 ```bash
-python3 strongly_solving_6x6/site.py build/egdb_6x6 --store data/units
+python3 strongly_solving_6x6/site.py ~/projects/solving_6x6
 ```
 
 ---

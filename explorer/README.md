@@ -8,7 +8,7 @@ end of the game by the best moves. No server-side code: the page decodes the fil
 |---|---|
 | `egdb.js` | the rules, the index of the materials and the `.dtm` decoder: a port of `src/egdb_6x6.cpp` (moves), `src/materials_6x6.hpp` (index), `syzygy_layouts/` (package, pages, Huffman codes, grammar) and `tbgen/tbgen.cpp` (lookup) |
 | `index.html`, `app.js` | the page: board, moves with their values, the line (in the URL), set-up mode, best move, play to the end |
-| `check.html` | the check against `tbgen probe` (below) |
+| `check.html` | the check against `tbprobe` (below) |
 
 ## Using it
 
@@ -47,17 +47,17 @@ requests: one object to upload and keep, the same file as the download. `?store=
 A position whose side to move has no capture is one read: the material's file (its colour mirror when that is the one
 stored), the sub-table of the side to move, the page by a binary search in the page index, the line from the page
 header, the symbol from the line's Huffman codes, the value by walking down the grammar. A capture position (a
-don't-care in the `.dtm`) is the best of its captures, recursively, as `tbgen probe` does it. Each file's front part
+don't-care in the `.dtm`) is the best of its captures, recursively, as `tbprobe` does it. Each file's front part
 (directory, grammars, page index) is read once; pages are cached (4,096 of them, least recently used out). A position
 and its moves take tens of page reads and a few hundred milliseconds from a local disk.
 
 ## The check
 
 ```bash
-python3 scripts/explorer_check.py build/international-6x6-tbgen ~/projects/solving_6x6/build/international-6x6
+python3 scripts/explorer_check.py build/international-6x6-tbprobe ~/projects/solving_6x6/build/international-6x6
 ```
 
-writes 700 random positions (2 to 12 pieces, half of them 9 to 12) with `tbgen probe`'s values of each position and of
+writes 700 random positions (2 to 12 pieces, half of them 9 to 12) with `tbprobe`'s values of each position and of
 every move to `explorer/check.json`; <http://localhost:8036/check.html> compares the explorer's with them (`check.html?store=<zip url>`: read from the
 zip). Result on the international 6×6 store: 700 positions, 1,992 moves, 0 differ (240 files), from the files and from
 the zip alike.

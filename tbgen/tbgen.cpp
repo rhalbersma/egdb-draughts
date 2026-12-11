@@ -65,6 +65,9 @@
 //        tbver <dir> wp bp wm bm [seq|par|threads=N]        (the program tbver, -DEGDB_TBVER=1) ver of one material's
 //                                                            probe files: every position against its moves, the .wdl
 //                                                            against the .dtm
+//        tbprobe <dir> [FEN...|-]                           (the program tbprobe, -DEGDB_TBPROBE=1) the value of each
+//                                                            position and of each of its moves, from a store's probe
+//                                                            files (as tbgen probe; -: the FENs on stdin)
 //        tbgen board                                        the board and rules of this binary (e.g. "8x8 checkers")
 //        tbgen configure n <metric> [granularity]           per stored material with at most n pieces: slots,
 //                                                            positions, groups, the largest group, MB needed (rung 0);
@@ -4196,6 +4199,25 @@ int main(int argc, char* argv[])
                 bool const ok = g_full ? (par ? tbver_full_material(a[0], c, std::execution::par) : tbver_full_material(a[0], c, std::execution::seq))
                                        : (par ? tbver_material(a[0], c, std::execution::par) : tbver_material(a[0], c, std::execution::seq));
                 return ok ? 0 : 1;
+        }
+#elif EGDB_TBPROBE
+        // tbprobe <dir> [FEN...|-]: the value of each position and of each of its moves, from a store's probe files (as
+        // tbgen probe). Built from this source with -DEGDB_TBPROBE=1, the program offers nothing else
+        if (a.size() == 1 && a[0] == "board") {
+                std::cout << board_name() << (CHECKERS ? " checkers" : " international") << " mirror=" << mirror_name() << " men=" << start_men() << " objective=" << objective_name() << std::endl;
+                return 0;
+        }
+        if (a.empty()) { std::cerr << "usage: tbprobe <dir> [FEN...|-]   (no FEN: the start position; -: the FENs on stdin, one per line)" << std::endl; return 2; }
+        {
+                std::vector<std::string> fens(a.begin() + 1, a.end());
+                if (fens.size() == 1 && fens[0] == "-") {
+                        fens.clear();
+                        for (std::string line; std::getline(std::cin, line);)
+                                if (auto const b = line.find_first_not_of(" \t\r"); b != std::string::npos)
+                                        fens.push_back(line.substr(b, line.find_last_not_of(" \t\r") - b + 1));
+                        if (fens.empty()) return 0;
+                }
+                return probe_positions(a[0], fens) ? 0 : 1;
         }
 #endif
         auto mat_at = [&](std::size_t i) {                             // wp bp wm bm

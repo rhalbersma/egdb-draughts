@@ -3,7 +3,8 @@
 #    (See accompanying file LICENSE_1_0.txt or copy at
 #          http://www.boost.org/LICENSE_1_0.txt)
 
-"""An oracle for the sites over a store built by a toolchain's tbgen (`<rules>-<board>-tbgen probe <store> FEN...`).
+"""An oracle for the sites over a store built by a toolchain: its tbprobe (`<rules>-<board>-tbprobe <store> FEN...`), or
+its tbgen (`<rules>-<board>-tbgen probe <store> FEN...`, for a toolchain installed before tbprobe).
 
 analyse(fen) -> (value, [(notation, value for the mover, next fen)]), best first, as the oracles of sitekit. Values are
 'D', 'Wn' (win in n plies) or 'Ln' (loss in n plies); the value of a move is for the side making it, the move included.
@@ -68,8 +69,9 @@ def notation(fen, nxt):
 
 
 class TbOracle:
-    def __init__(self, tbgen, store):
-        self.tbgen, self.store = str(tbgen), str(store)
+    def __init__(self, tool, store):
+        self.tool, self.store = str(tool), str(store)
+        self.command = [self.tool] + (['probe'] if self.tool.endswith('-tbgen') else []) + [self.store]
         self.cache = {}
         self.calls = 0
 
@@ -77,7 +79,7 @@ class TbOracle:
         need = list(dict.fromkeys(f for f in fens if f not in self.cache))
         for i in range(0, len(need), BATCH):
             self.calls += 1
-            out = subprocess.run([self.tbgen, 'probe', self.store] + need[i:i + BATCH], capture_output=True, text=True,
+            out = subprocess.run(self.command + need[i:i + BATCH], capture_output=True, text=True,
                                  check=True).stdout
             cur = None
             for line in out.splitlines():
@@ -94,7 +96,7 @@ class TbOracle:
                     self.cache[cur][1].append((notation(cur, f), _value(v), f))
             for f in need[i:i + BATCH]:
                 if f not in self.cache:
-                    raise RuntimeError(f'{self.tbgen} gave no value for {f}')
+                    raise RuntimeError(f'{self.tool} gave no value for {f}')
                 v, legal = self.cache[f]
                 names = [m[0] for m in legal]
                 if len(set(names)) != len(names):

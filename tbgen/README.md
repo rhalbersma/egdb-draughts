@@ -172,7 +172,8 @@ window with reductions, a direction (forward or retrograde) chosen per sweep, ov
 * The older loops stay available by name as references: `cell8`, `rtb`, `frontier`, `scan` (and for dtc and dtz
   `wdl3`, `wdl2`, `wdlz`).
 * `EGDB_RTB_WINDOW=k` forces a small window, `EGDB_RTB_DIR=retro|forward|auto` the direction.
-* `tbgen probe <dir> [FEN...]`: the value of positions and of their moves from a store's probe files.
+* `tbprobe <dir> [FEN...|-]` (`<toolchain>-tbprobe`, a program of its own as tbver; `tbgen probe` does the same): the
+  value of positions and of their moves from a store's probe files; `-` reads the FENs from stdin, one per line.
 * `tbgen/Snakefile` drives a whole run: memory first, then cores (`policy=share`), the critical path on all cores,
   and `granularity=auto`: a material is cut into finer groups only if it does not fit the budget whole.
 

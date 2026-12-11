@@ -120,8 +120,9 @@ egdb_board(thompson86 thompson86/thompson86.cpp 6 6 0)
 
 # ---------------------------------------------------------------- the toolchain
 #
-# tbgen and tbver (see tbgen/), a Syzygy (rtbgen) style builder and its verifier, are built once per rules, objective and
-# board, and named as GCC names its cross compilers: <rules>[-<objective>]-<board>-tbgen (and -tbver), e.g.
+# tbgen and tbver (see tbgen/), a Syzygy (rtbgen) style builder and its verifier, and tbprobe, the lookup of positions in a
+# store, are built once per rules, objective and board, and named as GCC names its cross compilers:
+# <rules>[-<objective>]-<board>-tbgen (and -tbver, -tbprobe), e.g.
 # international-6x6-tbgen, checkers-giveaway-6x6-tbgen, international-10x10-tbgen. The board part is what `<tool> board`
 # prints (6x6, 8x8-p0: a1 light, 10x10-j10: without j10). EGDB_TOOLCHAINS picks the ones to build, as gcc's
 # --enable-targets (default all; e.g. -DEGDB_TOOLCHAINS="international-6x6;checkers-breakthrough-6x6").
@@ -153,9 +154,11 @@ function(egdb_toolchain rules objective board width height)
     endif()
     egdb_board(${prefix}-tbgen tbgen/tbgen.cpp ${width} ${height} ${checkers} ${ARGN})
     egdb_board(${prefix}-tbver tbgen/tbgen.cpp ${width} ${height} ${checkers} ${ARGN})
+    egdb_board(${prefix}-tbprobe tbgen/tbgen.cpp ${width} ${height} ${checkers} ${ARGN})
     target_compile_definitions(${prefix}-tbgen PRIVATE EGDB_OBJECTIVE=${number})
     target_compile_definitions(${prefix}-tbver PRIVATE EGDB_OBJECTIVE=${number} EGDB_TBVER=1)
-    install(TARGETS ${prefix}-tbgen ${prefix}-tbver RUNTIME DESTINATION bin)
+    target_compile_definitions(${prefix}-tbprobe PRIVATE EGDB_OBJECTIVE=${number} EGDB_TBPROBE=1)
+    install(TARGETS ${prefix}-tbgen ${prefix}-tbver ${prefix}-tbprobe RUNTIME DESTINATION bin)
     set_property(GLOBAL APPEND PROPERTY EGDB_BUILT_TOOLCHAINS ${prefix})
 endfunction()
 
@@ -181,7 +184,7 @@ egdb_toolchain(international standard 6x5 6 5)
 # more than 64 squares (bitboards of two blocks): Canadian draughts' 12x12 board with the international rules
 egdb_toolchain(international standard 12x12 12 12 BOARD tabula::draughts::canadian)
 
-# The default build is the toolchain: the tbgen and tbver above, nothing else. The research programs are built on
+# The default build is the toolchain: the tbgen, tbver and tbprobe above, nothing else. The research programs are built on
 # request, one by one (--target egdb_6x6) or together (--target research)
 set(EGDB_RESEARCH egdb egdb_fast bench_index_6x6 egdb_6x6 egdb_6x6_checkers thompson86 egdb_8x8_checkers egdb_10x10)
 set_target_properties(${EGDB_RESEARCH} PROPERTIES EXCLUDE_FROM_ALL ON)

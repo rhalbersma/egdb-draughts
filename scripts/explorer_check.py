@@ -5,10 +5,10 @@
 #          http://www.boost.org/LICENSE_1_0.txt)
 
 """The check of the explorer (explorer/egdb.js) against tbgen: random positions (every number of pieces, then the large
-materials, mostly men), their values and those of all their moves by `tbgen probe`, written to explorer/check.json;
+materials, mostly men), their values and those of all their moves by `tbprobe`, written to explorer/check.json;
 explorer/check.html (served by scripts/serve_explorer.py) compares the explorer's values with them.
 
-    python3 scripts/explorer_check.py build/international-6x6-tbgen ~/projects/solving_6x6/build/international-6x6 [n]
+    python3 scripts/explorer_check.py build/international-6x6-tbprobe ~/projects/solving_6x6/build/international-6x6 [n]
 """
 
 import json
@@ -38,11 +38,12 @@ def positions(n, seed):
 
 def main():
     engine, store = sys.argv[1], sys.argv[2]
+    command = [engine] + (['probe'] if engine.endswith('-tbgen') else []) + [store]   # a tbprobe, or a tbgen's probe
     n = int(sys.argv[3]) if len(sys.argv) > 3 else 700
     fens = positions(n, 36)
     cases = []
     for i in range(0, len(fens), 100):
-        r = subprocess.run([engine, 'probe', store, *fens[i:i + 100]], capture_output=True, text=True, check=True)
+        r = subprocess.run([*command, *fens[i:i + 100]], capture_output=True, text=True, check=True)
         for line in r.stdout.splitlines():
             if not line.startswith('  '):
                 fen, dtm, _ = line.split('\t')

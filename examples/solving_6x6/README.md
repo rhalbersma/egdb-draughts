@@ -14,8 +14,9 @@ solving_6x6/
 
 ## The toolchain
 
-egdb-draughts is a database builder collection, built as GCC is: a `tbgen` (builder) and a `tbver`
-(verifier) per rules, objective and board, named like cross compilers, `<rules>[-<objective>]-<board>-tbgen`:
+egdb-draughts is a database builder collection, built as GCC is: a `tbgen` (builder), a `tbver`
+(verifier) and a `tbprobe` (lookup) per rules, objective and board, named like cross compilers,
+`<rules>[-<objective>]-<board>-tbgen`:
 
 | | standard (no moves loses) | giveaway (no moves wins) | breakthrough (first promotion wins) |
 |---|---|---|---|
@@ -79,6 +80,13 @@ ctest --test-dir build -j 10
 | `ctest --test-dir build` | one test per material: the integrity of its probe files (the tag, the XXH64 at the end, the structure); a material not built yet is skipped. `-L checkers-giveaway-6x6` for one database |
 
 tbver, the integration test (every position against its moves), runs inside the build after every material.
+
+Then ask a database for positions (FEN, White's squares then Black's, `K` for a king; no FEN: the start position; `-`:
+the FENs on stdin, one per line). Each line gives the value of the position, then the value of each of its moves:
+
+```bash
+toolchain/bin/international-6x6-tbprobe build/international-6x6 W:W13,14,15,16,17,18:B1,2,3,4,5,6
+```
 
 The machine is not part of `src/`: it is set in the cache, as any build setting.
 

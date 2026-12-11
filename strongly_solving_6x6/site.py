@@ -10,7 +10,7 @@ draws. Per game the complete opening tree to 4 plies, with the main line of ever
 end of the game, and the longest win per number of pieces (international/, checkers/). English by default, Dutch in nl/.
 
 The values come from the stores of a database project built with the toolchain (e.g. ~/projects/solving_6x6): the
-store build/<rules>-6x6 and the tool toolchain/bin/<rules>-6x6-tbgen (its probe command), see common/tbprobe.py.
+store build/<rules>-6x6 and the tool toolchain/bin/<rules>-6x6-tbprobe, see common/tbprobe.py.
 
 usage: site.py path/to/project [--out _site/6x6_is_strongly_solved]
 """
@@ -756,11 +756,11 @@ def DTM_TEXT(site, raw):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('project', help='the database project with toolchain/bin/<rules>-6x6-tbgen and build/<rules>-6x6')
+    ap.add_argument('project', help='the database project with toolchain/bin/<rules>-6x6-tbprobe and build/<rules>-6x6')
     ap.add_argument('--out', default=str(ROOT / '_site' / '6x6_is_strongly_solved'))
     args = ap.parse_args()
     proj = Path(args.project)
-    oracles = {g: TbOracle(proj / 'toolchain' / 'bin' / f'{g}-6x6-tbgen', proj / 'build' / f'{g}-6x6') for g in GAMES}
+    oracles = {g: TbOracle(proj / 'toolchain' / 'bin' / f'{g}-6x6-tbprobe', proj / 'build' / f'{g}-6x6') for g in GAMES}
     for lang in ('en', 'nl'):
         out = Path(args.out) / ('' if lang == 'en' else 'nl')
         out.mkdir(parents=True, exist_ok=True)

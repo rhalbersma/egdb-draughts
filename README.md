@@ -87,7 +87,7 @@ Against a hand-rolled `unsigned __int128` bitboard, `bit_fixed_set<64>` is exact
 
 ### Usage
 
-Requires a C++23 compiler (GCC 14 or later), CMake 3.30 or later, OpenMP and the Boost.Container headers;
+Requires a C++23 compiler (GCC 14 or later), CMake 3.30 or later, OpenMP, oneTBB and zstd (Boost is fetched);
 [tabula](https://github.com/rhalbersma/tabula) and [xstd-bits](https://github.com/rhalbersma/xstd-bits) are fetched by CMake.
 
 ```
@@ -437,6 +437,42 @@ scripts/run_all.sh                 # all databases, a few minutes; writes data/ 
 * [`checkers/edge_corner.py`](checkers/edge_corner.py): checkers 3-2 draws by white kings on the edge × black kings in double corners.
 * [`checkers/checkers_draws.py`](checkers/checkers_draws.py): classifies checkers draws (immediate shots versus blockades).
 * [`checkers/force_capture.py`](checkers/force_capture.py): can black force the win of a white king, and how fast.
+
+### The environment of the 6×6 runs
+
+The 6×6 stores of international draughts and English checkers (every objective, up to 6 against 6) and the checks of
+every pull request since were built with the versions below. Other versions may work (the minimum is in Usage above),
+but these are the ones the results come from.
+
+| | version | how |
+|---|---|---|
+| machine | Intel Xeon E5-1650 v4 (3.6 GHz), a VM with 10 logical cores and 47 GB of memory | the tools are built with `-march=native` (BMI2 for PEXT / PDEP) |
+| OS | Linux Mint 22.1 (Ubuntu 24.04 base) | |
+| C++ compiler | GCC 16.0.0 20251019 (experimental snapshot) | built from the snapshot, see below |
+| CMake | 4.4.5 | `pip install cmake==4.4.5`, in the venv below |
+| Snakemake | 9.27.2, on Python 3.12.3 | `pip install snakemake==9.27.2`, in the venv below |
+| oneTBB | 2021.11.0 | `libtbb-dev` (runs `std::execution::par` with GCC's standard library) |
+| zstd | 1.5.5 | `libzstd-dev` |
+| Boost | 1.89.0 | fetched by CMake (`boost-1.89.0-cmake.tar.xz`) |
+| tabula, xstd-bits | 9ef96c9 (2026-11-08), 32bf9ed (2026-11-29) | fetched by CMake, pinned in `CMakeLists.txt` |
+
+The compiler, from the GCC snapshot of 2025-10-19 (`gcc-16-20251019` on gcc.gnu.org's snapshots), configured as
+
+```bash
+../configure --prefix=/opt/gcc-latest --enable-languages=c,c++ --enable-libstdcxx-debug --enable-libstdcxx-backtrace --disable-bootstrap --disable-multilib --disable-libvtv --with-system-zlib --without-isl --enable-multiarch
+```
+
+then `make && sudo make install`, made the default `g++` with `update-alternatives`, and its run-time libraries
+(`libstdc++`, `libgomp`) found through a file in `/etc/ld.so.conf.d/` with `/opt/gcc-latest/lib` and
+`/opt/gcc-latest/lib64` (then `sudo ldconfig`). CMake and Snakemake, in a venv:
+
+```bash
+python3 -m venv ~/projects/egdb-venv
+```
+
+```bash
+~/projects/egdb-venv/bin/pip install snakemake==9.27.2 cmake==4.4.5
+```
 
 ### 6×6 databases up to 12 pieces on your own machine
 

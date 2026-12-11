@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Verliezen in ring 2</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a page of a draughts book, plain and exact
+   IDEA: the diagram plates of "Drie tegen één is gemeen"
+   PICTURE: 21 board diagrams, each with its loss length beneath
+   COLOUR and TYPE: paper white, board wood, black ink; Source Serif
+   LAYOUT: short heading, then a wrapping grid of diagrams */
+:root{color-scheme:light dark;--bg:light-dark(#fbfaf6,#181715);--ink:light-dark(#1d1c19,#ebe7de);--muted:light-dark(#6a675f,#a6a196);
+  --light:light-dark(#f1e7d2,#cdbd9c);--dark:light-dark(#a07a50,#71542f);--ring:light-dark(#5b6f86,#4a5b70);--rule:light-dark(#e2ddd1,#34312c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 "Source Serif 4",Georgia,serif;overflow-x:clip}
+.band{padding:clamp(24px,4vw,56px) max(5vw,16px);max-width:1240px;margin:0 auto}
+h1{font-size:clamp(30px,4vw,44px);line-height:1.08;font-weight:600;margin:0 0 10px;text-wrap:balance}
+.lead{max-width:68ch;margin:0 0 8px}
+.note{color:var(--muted);font-size:15px;max-width:68ch;margin:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:28px 24px;margin-top:28px}
+figure{margin:0}
+figure svg{width:100%;height:auto;display:block;border:1px solid var(--ink)}
+figcaption{margin-top:8px;text-align:center}
+.len{font-size:22px;font-weight:600;display:block}
+.pos{font-size:14px;color:var(--muted);display:block}
+.legend{display:flex;flex-wrap:wrap;gap:6px 20px;font-size:15px;color:var(--muted);margin-top:14px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:14px;height:14px;display:inline-block;border:1px solid var(--ink)}
+</style>
+</head>
+<body>
+<div class="band">
+  <h1>Drie dammen tegen één: de 21 verloren standen in ring 2</h1>
+  <p class="lead">Zwart aan zet, geen van beide kleuren kan slaan, en zwart verliest. Op het 10x10-bord zijn er zulke standen
+  alleen in ring 1 (de rand, 2.486) en ring 2 (deze 21); in ring 3, 4 en 5 geen enkele. Onder elk diagram de verlieslengte:
+  L14 is verlies in 14 ply, dus wit wint in 7 zetten.</p>
+  <p class="note">Eén stand per symmetrieklasse (draaien over 180° en spiegelen over de diagonalen). Wit speelt van onder naar boven; veld 1 ligt linksboven.</p>
+  <div class="legend">
+    <span><span class="sw" style="background:var(--ring)"></span>velden van ring 2</span>
+    <span><span class="sw" style="background:var(--dark)"></span>overige donkere velden</span>
+  </div>
+  <div class="grid" id="grid"></div>
+</div>
+<script>
+{
+const P = [
+  [14,[1,7,45],44],[12,[1,2,45],44],
+  [10,[1,12,40],11],[10,[1,16,45],44],[10,[1,18,40],11],[10,[1,23,40],11],[10,[1,29,40],11],[10,[1,34,35],11],[10,[1,34,40],11],
+  [8,[1,12,35],11],[8,[1,12,49],11],[8,[1,18,35],11],[8,[1,18,49],11],[8,[1,23,35],11],[8,[1,23,49],11],[8,[1,29,35],11],
+  [8,[1,29,49],11],[8,[1,34,49],11],[8,[1,40,49],11],
+  [6,[2,3,28],43],[6,[2,3,33],43]
+];
+const S = 40;
+const rc = n => { const r = Math.floor((n - 1) / 5); return [r, 2 * ((n - 1) % 5) + (r % 2 === 0 ? 1 : 0)]; };
+const ring = (r, c) => Math.min(r, c, 9 - r, 9 - c) + 1;
+const crown = (x, y, fg) => `<path d="M${x-8} ${y+4} L${x-9} ${y-5} L${x-4} ${y} L${x} ${y-7} L${x+4} ${y} L${x+9} ${y-5} L${x+8} ${y+4} Z" fill="${fg}"/>`;
+const king = (n, white) => {
+  const [r, c] = rc(n), x = c * S + S / 2, y = r * S + S / 2;
+  const body = white ? '#fbf8f1' : '#24201d', edge = white ? '#3d3833' : '#000', fg = white ? '#3d3833' : '#e2b44a';
+  return `<circle cx="${x}" cy="${y+1.5}" r="15.5" fill="rgba(0,0,0,.35)"/>` +
+         `<circle cx="${x}" cy="${y}" r="15.5" fill="${body}" stroke="${edge}" stroke-width="1.5"/>` +
+         `<circle cx="${x}" cy="${y}" r="11" fill="none" stroke="${edge}" stroke-width=".8" opacity=".6"/>` + crown(x, y + 1, fg);
+};
+const board = (w, b) => {
+  let s = `<svg viewBox="0 0 ${10*S} ${10*S}" role="img" aria-label="wit ${w.join(', ')}, zwart ${b}">`;
+  for (let r = 0; r < 10; ++r) for (let c = 0; c < 10; ++c) {
+    const dark = (r + c) % 2 === 1;
+    const fill = !dark ? 'var(--light)' : ring(r, c) === 2 ? 'var(--ring)' : 'var(--dark)';
+    s += `<rect x="${c*S}" y="${r*S}" width="${S}" height="${S}" fill="${fill}"/>`;
+    if (dark) { const n = r * 5 + Math.floor(c / 2) + 1; s += `<text x="${c*S+3}" y="${r*S+10}" font-size="8" fill="rgba(255,255,255,.55)" font-family="sans-serif">${n}</text>`; }
+  }
+  return s + w.map(n => king(n, true)).join('') + king(b, false) + '</svg>';
+};
+document.getElementById('grid').innerHTML = P.map(([l, w, b]) =>
+  `<figure>${board(w, b)}<figcaption><span class="len">L${l}</span>` +
+  `<span class="pos">wit ${w.join(', ')} · zwart ${b}</span></figcaption></figure>`).join('');
+}
+</script>
+</body>
+</html>

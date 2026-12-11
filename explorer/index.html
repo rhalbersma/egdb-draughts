@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>6×6 position explorer · egdb-draughts</title>
+<style>
+:root {
+  --bg: #fbfaf7; --fg: #1d1d1b; --muted: #6b6a66; --rule: #e3e0d8; --panel: #f3f1ec;
+  --light: #efe6d2; --dark: #9c7a54; --hl: #d8b24a; --num: rgba(255,255,255,.75);
+  --wpiece: #fbf8f1; --wstroke: #4a4440; --bpiece: #2a2623; --bstroke: #000;
+  --link: #1f5f8b; --win: #2e7d32; --loss: #b3261e; --draw: #6b6a66; --active: #fff1b8; --sel: #4f8fd6;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161514; --fg: #e9e6df; --muted: #a29e95; --rule: #34312d; --panel: #201e1c;
+    --light: #c9b99a; --dark: #6e5236; --hl: #c79a2a; --num: rgba(255,255,255,.6);
+    --link: #7fb6dd; --win: #7cc47f; --loss: #f2766d; --draw: #a29e95; --active: #4a4020; --sel: #7fb6dd;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, sans-serif; }
+header { border-bottom: 1px solid var(--rule); padding: 8px 16px; display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: center; font-size: 14px; }
+header .brand { font-weight: 600; }
+header .src { margin-left: auto; color: var(--muted); }
+.wrap { display: grid; grid-template-columns: minmax(280px, 460px) minmax(0, 1fr); gap: 32px; max-width: 1100px; margin: 0 auto; padding: 20px 16px 48px; }
+@media (max-width: 760px) { .wrap { grid-template-columns: 1fr; } }
+#board svg { width: 100%; height: auto; display: block; border-radius: 4px; box-shadow: 0 1px 3px rgba(0,0,0,.25); user-select: none; }
+#board .sq { cursor: pointer; }
+.buttons { display: flex; gap: 6px; margin: 10px 0; flex-wrap: wrap; }
+button { padding: 6px 10px; font: 14px system-ui, sans-serif; color: var(--fg); background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--muted); }
+button:disabled { opacity: .45; cursor: default; }
+button.on { background: var(--active); border-color: var(--muted); }
+.buttons.nav button { flex: 1; }
+#bNota { flex: 1.8; white-space: nowrap; }
+.buttons button svg { width: 14px; height: 14px; display: block; margin: 0 auto; fill: currentColor; }
+.panel { background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; padding: 10px 12px; }
+.value { font-size: 20px; font-weight: 600; margin: 2px 0 6px; }
+/* W, D, L as the companion sites' result colours (drie_tegen_een_is_gemeen: res-win, res-diag, res-draw) */
+.win, .draw, .loss { padding: 1px 6px; border-radius: 4px; }
+.win { background: rgba(0, 186, 56, 0.22); } .draw { background: rgba(97, 156, 255, 0.28); } .loss { background: rgba(248, 118, 109, 0.28); }
+.value.win, .value.draw, .value.loss { display: inline-block; padding: 0 10px; }
+table.moves { border-collapse: collapse; width: 100%; font: 15px ui-monospace, Menlo, Consolas, monospace; }
+table.moves td { padding: 3px 8px 3px 0; border-bottom: 1px solid var(--rule); }
+table.moves tr { cursor: pointer; }
+table.moves tr:hover td { background: var(--active); }
+table.moves tr.best td:first-child::after { content: " ★"; color: var(--hl); }
+table.moves tr.played td { background: var(--active); }
+.fen { display: flex; gap: 6px; margin: 10px 0; }
+.fen input { flex: 1; min-width: 0; font: 13px ui-monospace, Menlo, Consolas, monospace; padding: 6px 8px; background: var(--bg); color: var(--fg); border: 1px solid var(--rule); border-radius: 6px; }
+.line { font: 14px/1.7 ui-monospace, Menlo, Consolas, monospace; color: var(--muted); word-break: break-word; }
+.line a { color: var(--link); text-decoration: none; padding: 0 2px; border-radius: 3px; cursor: pointer; }
+.line a.cur { background: var(--active); color: var(--fg); }
+.note { color: var(--muted); font-size: 14px; }
+.err { color: var(--loss); font-size: 14px; white-space: pre-wrap; }
+.setup { display: none; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+.setup.show { display: flex; }
+#pick { display: none; }
+.pickbox { border: 2px dashed var(--rule); border-radius: 8px; padding: 14px; margin: 10px 0; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+</style>
+</head>
+<body>
+<header>
+  <span class="brand">egdb-draughts</span>
+  <span>6×6 position explorer · international draughts</span>
+  <span class="src" id="src">no database yet</span>
+</header>
+<div class="wrap">
+  <div>
+    <div id="board"></div>
+    <div class="buttons nav">
+      <button id="bStart" title="the first position of the line"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="2" height="10"/><path d="M14 3v10L5 8z"/></svg></button>
+      <button id="bBack" title="one move back"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2.5 5 8l5.5 5.5" fill="none" stroke="currentColor" stroke-width="2.2"/></svg></button>
+      <button id="bPlay" title="play: through the line, then the best moves to the end of the game"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11L13.5 8z"/></svg></button>
+      <button id="bFwd" title="one move forward"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 2.5 11 8l-5.5 5.5" fill="none" stroke="currentColor" stroke-width="2.2"/></svg></button>
+      <button id="bEnd" title="the last position of the line"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3v10l9-5z"/><rect x="12" y="3" width="2" height="10"/></svg></button>
+      <button id="bFlip" title="turn the board">⇅</button>
+      <button id="bNums" title="square names on the board on/off">#</button>
+      <button id="bNota" title="switch between numeric (1, 2, …) and algebraic (a1, b2, …) notation">1…18</button>
+    </div>
+    <div class="buttons">
+      <button id="bBest" title="play the best move">best move</button>
+      <button id="bSetup" title="set up a position">set up</button>
+    </div>
+    <div class="setup" id="setup">
+      <button data-put="wm">○ man</button><button data-put="wk">○ king</button>
+      <button data-put="bm">● man</button><button data-put="bk">● king</button>
+      <button data-put="x">empty</button>
+      <button id="bStm">White to move</button>
+      <button id="bClear">clear</button>
+      <button id="bDone">done</button>
+    </div>
+    <div class="fen"><input id="fen" spellcheck="false" aria-label="FEN"><button id="bFen">go</button></div>
+    <div class="note" id="stats"></div>
+  </div>
+  <main>
+    <div class="pickbox" id="pickbox" hidden>
+      <h1>Open the database</h1>
+      <p class="note">Choose the downloaded database: the zip file as it is (no need to unpack it), or a folder that holds
+      the <code>dtm</code> folder. The browser reads only the parts it needs; nothing is uploaded.</p>
+      <div class="buttons"><button id="bZip">choose database zip</button><button id="bPick">choose database folder</button></div>
+      <input type="file" id="zip" accept=".zip" hidden><input type="file" id="pick" webkitdirectory multiple hidden>
+      <div class="note" id="picked"></div>
+    </div>
+    <div class="panel">
+      <div id="stm"></div>
+      <div class="value" id="value">…</div>
+      <table class="moves" id="moves"></table>
+      <div class="err" id="err"></div>
+    </div>
+    <h2 style="font-size:16px;margin:18px 0 4px">Line</h2>
+    <div class="line" id="line"></div>
+    <p class="note">W53: a win in 53 plies (half-moves), L22: a loss in 22 plies, D: a draw; exact, for the side making
+    the move, a win the fastest and a loss the slowest. Click a piece and then its square, or a move in the list. Captures are compulsory and the one that takes
+    the most pieces must be played. ▶ plays the line on, then the best moves to the end of the game. The URL holds the line, to share or bookmark.</p>
+  </main>
+</div>
+<script src="egdb.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

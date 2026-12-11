@@ -6,13 +6,13 @@
 cmake_minimum_required(VERSION 3.30)
 project(egdb-draughts VERSION 0.1.0 LANGUAGES CXX)
 
-# tabula (header-only board geometry). To use local checkouts instead of fetching:
+# tabula (header-only board geometry), pinned: its main branch changes its API. To use local checkouts instead of fetching:
 #   cmake -B build -DFETCHCONTENT_SOURCE_DIR_TABULA=/path/to/tabula -DFETCHCONTENT_SOURCE_DIR_XSTD-BITS=/path/to/xstd-bits
 include(FetchContent)
 FetchContent_Declare(
     tabula
     GIT_REPOSITORY https://github.com/rhalbersma/tabula.git
-    GIT_TAG main
+    GIT_TAG 9ef96c9a9a3c4758ce0e83050e2240adc7d9465c    # 2026-11-08: the grids/ API (main moved to boards as values)
     EXCLUDE_FROM_ALL                    # header-only: nothing of it in the toolchain's install
 )
 # xstd-bits (header-only bitsets, used as bitboards by egdb_fast); it pulls in xstd-ints and xstd-misc
@@ -20,7 +20,7 @@ FetchContent_Declare(
 FetchContent_Declare(
     xstd-bits
     GIT_REPOSITORY https://github.com/rhalbersma/xstd-bits.git
-    GIT_TAG main
+    GIT_TAG 32bf9ed1e41d6bacdc471960a244c2ce5395cfe9    # 2026-11-29
     EXCLUDE_FROM_ALL                    # header-only: nothing of it in the toolchain's install
 )
 # Boost from source (1.89: Boost.Hash2, for the XXH64 at the end of tbgen's probe files, and Boost.Container). Its

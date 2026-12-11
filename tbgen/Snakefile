@@ -3,9 +3,11 @@
 #    (See accompanying file LICENSE_1_0.txt or copy at
 #          http://www.boost.org/LICENSE_1_0.txt)
 
-# tbgen: Syzygy style builds for 6x6 international draughts (itbgen), or English checkers with the engine built for it
-# (ctbgen, -DEGDB_6X6_CHECKERS=1), or another board (ctbgen_8x8, itbgen_10x10, any tabula board; `<engine> board` says
-# whether the board has a colour mirror, and without one every material is built in both colours), two-sided: one of
+# tbgen: Syzygy style builds with one of the toolchain's tbgen (<rules>[-<objective>]-<board>-tbgen, e.g.
+# international-6x6-tbgen, checkers-giveaway-6x6-tbgen, international-10x10-tbgen; `<engine> board` says the board, the
+# rules, the objective and whether the board has a colour mirror: without one every material is built in both colours).
+# A database project (find_package(egdb), egdb_databases()) runs it with the config its configure step wrote; it also
+# runs on its own, as below. Two-sided: one of
 # each pair of a material and its colour mirror, built in the order of the DAG of captures and promotions. A material
 # is named np-wp-bp-wm-bm (pieces, white pieces, black pieces, white men, black men, two digits each, e.g.
 # 12-06-06-03-03); inside, a tuple (wm, wk, bm, bk) with kings.
@@ -27,7 +29,7 @@
 #   full/<name>.full                intermediate (full=1): every position, the capture positions too, in the .dtm's
 #                                   format; removed (Snakemake temp) once m's ver and the gens and vers of every
 #                                   material that reads it are done (--notemp keeps them)
-#   log/gen/<name>.log              the gen job's log (and with stats=1 <name>.stats)
+#   log/gen/<name>.log              the gen job's log, and <name>.stats (stats=0: not)
 #   log/ver/<name>.log, <name>.ok   the ver job's log, and its marker once the probe files passed
 #   log/gen/<name>.fail             a failed job: the date and time, the exit status and the last lines of its log;
 #   log/ver/<name>.fail             removed when the job runs again (`ls <dir>/log/*/*.fail` lists the failures)
@@ -37,16 +39,23 @@
 # Both probe files are RePair grammars over 4 KiB pages (syzygy_layouts/); the positions whose side to move has a
 # capture are left out (the lookup takes the best of the captures). The full files are the files between the jobs: a
 # gen needs the full files of the materials its moves lead into and their vers' markers; a ver needs its material's
-# .dtm, .wdl and full file and the same inputs. A store built before the full files gets them with `<engine> full`.
+# .dtm, .wdl and full file and the same inputs.
+# A finished material (full=1: its probe files there, its ver passed, and its full file gone, removed as temp or never
+# written, as in a store built with full=0) has no jobs: its files are the inputs of the others, as any source file. So
+# a finished store, whichever way it was built, has nothing to do. Only a material still to build that leads into it
+# needs its full file again; rule full_<m> (`<engine> full`, with EGDB_FULL=0) writes it then from the final files, as
+# temp, as the gen would have.
 #
-# Memory (synthesis 7.3): the engine's `plan` gives every material's need; each gen claims its rung-0 need, or the
-# whole budget if that does not fit (the build then writes its depths to group files, rung 1, with sink=auto). Pass the
-# budget as --resources mem_mb=N (else config mem_mb, else 75 % of physical memory). Priorities follow the critical
+# Memory (synthesis 7.3): the engine's `configure` gives every material's need (plan_dir=<dir>: read from the
+# configure-<granularity>.tsv files a database project's configure step wrote there, else asked of the engine); each gen
+# claims its rung-0 need, or the whole budget if that does not fit (the build then writes its depths to group files,
+# rung 1, with sink=auto). The budget: --resources mem_mb=N, else config memory (MiB, or 512M, 44G, 1T; 0: none), else
+# 75 % of physical memory. Priorities follow the critical
 # path. granularity=auto (default): a material is cut into finer groups only if it does not fit the budget whole (then
 # by tempi, then by configuration); granularity=material|tempi|configuration sets one for the run.
 #
 # usage (from the root of the repo; pieces=6v6: at most 6 pieces a side, pieces=12: every material of up to 12 pieces):
-#   snakemake -s tbgen/Snakefile --cores 10 --keep-going --config engine=build/itbgen dir=data/international/6x6 pieces=6v6
+#   snakemake -s tbgen/Snakefile --cores 10 --keep-going --config engine=build/international-6x6-tbgen dir=data/international/6x6 pieces=6v6
 # The generic engine is the default; rounds=cell8|scan|frontier|rtb name an older loop.
 # policy=share (default): memory first, then cores. Every job claims its memory need; Snakemake runs as many side by
 # side as the budget and --cores allow. A job that claims the fraction f of the budget can have at most 1 / f jobs
@@ -58,11 +67,11 @@
 # cores) of all the positions of the run, so only those at the end of the critical path) with std::execution::par on all
 # cores, alone; the rest seq on one core, as many side by side as --cores and the memory claims (--resources mem_mb=N)
 # allow. policy=fill: every job par, counted as one thread; policy=par or seq for all.
-# stats=1: a <name>.stats file per material in log/gen/ (positions per number of plies, the longest win and loss with
-# a position).
+# stats=1 (the default; stats=0: none): a <name>.stats file per material in log/gen/ (positions per number of plies,
+# the longest win and loss with a position).
 
 import os
-ENGINE = config.get('engine', 'build/itbgen')
+ENGINE = config.get('engine', 'build/international-6x6-tbgen')
 VER_ENGINE = config.get('ver_engine', os.path.join(os.path.dirname(ENGINE), os.path.basename(ENGINE).replace('gen', 'ver')))
 VER = str(config.get('ver', 1)) not in ('0', 'false', 'False')       # tbver after every gen
 # full=1 (default): the full files (see below). A gen builds only on verified files: it reads the full files of the
@@ -91,7 +100,7 @@ GRANULARITY = config.get('granularity', 'auto')  # auto: per material the coarse
 import subprocess
 THREADS = int(config.get('threads', 4))
 PAR_MIN = config.get('par_min')                # materials with at least this many positions build with policy=par on all cores
-STATS = 'stats' if str(config.get('stats', 0)) not in ('0', 'false', 'False') else ''   # stats=1: a .stats file per material
+STATS = 'stats' if str(config.get('stats', 1)) not in ('0', 'false', 'False') else ''   # stats=0: no .stats files
 
 
 # the board the engine was built for (default 6x6; see src/egdb_6x6.cpp) and its colour mirror (rotation, reflection or
@@ -190,9 +199,11 @@ MEM = memory_budget_mb(workflow, config)
 # granularity=auto: a material is cut finer only if it has to be. Per material the coarsest granularity whose need fits
 # the budget (the values do not depend on the grouping; finer groups are slower: more exits, more groups); if none
 # fits, the finest, and check_budget reports it
+PLAN_DIR = config.get('plan_dir')     # a database project's configure step: configure-<granularity>.tsv there
 def _plan(g):
-    return {k: v for k, v in load_plan([ENGINE, 'plan', PIECES, METRIC, g] + ENGINE_OPTS.split() + (['old'] if ROUNDS else [])).items()
-            if k in {name(m) for m in MATERIALS}}
+    _f = os.path.join(PLAN_DIR, f'configure-{g}.tsv') if PLAN_DIR and not ENGINE_OPTS and not ROUNDS else None
+    _cmd = ['cat', _f] if _f and os.path.exists(_f) else [ENGINE, 'configure', PIECES, METRIC, g] + ENGINE_OPTS.split() + (['old'] if ROUNDS else [])
+    return {k: v for k, v in load_plan(_cmd).items() if k in {name(m) for m in MATERIALS}}
 
 if GRANULARITY == 'auto':
     _order = ('material', 'tempi', 'configuration')
@@ -222,7 +233,7 @@ CRIT_MIN = float(config.get('crit_min', _total / (100 * workflow.cores)))
 CRITICAL = {n for n in PLAN if CRIT[n] >= CRIT_AT and PLAN[n]['positions'] >= CRIT_MIN}
 print(f'critical path: {LONGEST / max(_total, 1):.0%} of the work is one chain; {len(CRITICAL)} materials on it run on all cores '
       f'({sum(PLAN[n]["positions"] for n in CRITICAL) / max(_total, 1):.0%} of the work)', file=sys.stderr)
-print(report(PLAN, MEM, lambda p: claim_mb(p, MEM)), file=sys.stderr)
+print(report(PLAN, MEM, lambda p: claim_mb(p, MEM, write=True)), file=sys.stderr)
 check_budget(PLAN, MEM, config)    # fail now if a material cannot fit the budget at any rung
 
 
@@ -274,14 +285,34 @@ def logged(cmd):
 # one gen rule and one ver rule per material: Snakemake (8.30) accepts only constant priorities, so each material gets
 # its own rules with its claim and its critical-path priority. A ver has its gen's priority, so that it runs as soon as
 # the probe files are there
+def finished(n):
+    # full=1: m's probe files there, its ver passed and its full file gone (see the header): no jobs. At parse time
+    return (FULL and os.path.exists(ver_done(n)) and os.path.exists(dtm_file(n)) and os.path.exists(wdl_file(n))
+            and not os.path.exists(full_file(n)))
+
+
 for _m in MATERIALS:
     _n = name(_m)
+    if finished(_n):
+        # its full file, from its final files and those of the materials it leads into (only when a material still to
+        # build needs it)
+        rule:
+            name: f'full_{_n}'
+            input: [dtm_file(_n), wdl_file(_n), ver_done(_n)] + [dtm_file(name(d)) for d in deps(_m)]
+            output: temp(full_file(_n))
+            log: f'{D}/log/gen/{_n}.full.log'
+            resources: mem_mb=claim_mb(PLAN[_n], MEM)
+            priority: PRIO[_n]
+            threads: sched(_n)[0]
+            params: m=args(_n), flat_mb=claim_mb(PLAN[_n], MEM) // 2       # the inputs decoded in memory: half the claim
+            shell: logged('EGDB_FULL=0 EGDB_FLAT_MB={params.flat_mb} {ENGINE} full {D} {params.m} threads={threads}')
+        continue
     rule:
         name: f'gen_{_n}'
         input: inputs(_m)
         output: [dtm_file(_n), wdl_file(_n)] + ([temp(full_file(_n))] if FULL else [])
         log: f'{D}/log/gen/{_n}.log'
-        resources: mem_mb=claim_mb(PLAN[_n], MEM)
+        resources: mem_mb=claim_mb(PLAN[_n], MEM, write=True)  # with its files written side by side, if that fits
         priority: PRIO[_n]
         threads: sched(_n)[0]
         params: m=args(_n), policy=sched(_n)[1], gran=GRAN[_n]

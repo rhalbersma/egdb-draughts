@@ -1,0 +1,18 @@
+#          Copyright Rein Halbersma 2026.
+# Distributed under the Boost Software License, Version 1.0.
+#    (See accompanying file LICENSE_1_0.txt or copy at
+#          http://www.boost.org/LICENSE_1_0.txt)
+
+# The egdb toolchain as a database project finds it: find_package(egdb REQUIRED HINTS ${CMAKE_SOURCE_DIR}/toolchain)
+# (installed there by `cmake --install <egdb-draughts build> --prefix <project>/toolchain`). It gives egdb_database()
+# and egdb_databases() (EgdbDatabases.cmake) and these variables:
+#   EGDB_TOOLCHAIN_DIR   the install prefix
+#   EGDB_TOOLCHAINS      the toolchains in it, <rules>[-<objective>]-<board> (their tools: <toolchain>-tbgen, -tbver)
+#   EGDB_COMMIT          the egdb-draughts commit the tools were built from (git describe)
+#   EGDB_SNAKEFILE       the Snakefile that schedules a build
+get_filename_component(EGDB_TOOLCHAIN_DIR "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+set(EGDB_TOOLCHAINS "@EGDB_BUILT_TOOLCHAINS@")
+set(EGDB_COMMIT "@EGDB_COMMIT@")
+set(EGDB_VERSION "@PROJECT_VERSION@")
+set(EGDB_SNAKEFILE "${EGDB_TOOLCHAIN_DIR}/share/egdb/tbgen/Snakefile")
+include("${CMAKE_CURRENT_LIST_DIR}/EgdbDatabases.cmake")

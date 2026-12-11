@@ -4,7 +4,7 @@
 #          http://www.boost.org/LICENSE_1_0.txt)
 
 cmake_minimum_required(VERSION 3.30)
-project(egdb-draughts LANGUAGES CXX)
+project(egdb-draughts VERSION 0.1.0 LANGUAGES CXX)
 
 # tabula (header-only board geometry), pinned: its main branch changes its API. To use local checkouts instead of fetching:
 #   cmake -B build -DFETCHCONTENT_SOURCE_DIR_TABULA=/path/to/tabula -DFETCHCONTENT_SOURCE_DIR_XSTD-BITS=/path/to/xstd-bits
@@ -13,6 +13,7 @@ FetchContent_Declare(
     tabula
     GIT_REPOSITORY https://github.com/rhalbersma/tabula.git
     GIT_TAG 9ef96c9a9a3c4758ce0e83050e2240adc7d9465c    # 2026-11-08: the grids/ API (main moved to boards as values)
+    EXCLUDE_FROM_ALL                    # header-only: nothing of it in the toolchain's install
 )
 # xstd-bits (header-only bitsets, used as bitboards by egdb_fast); it pulls in xstd-ints and xstd-misc
 # itself and needs the Boost.Container headers (find_package(boost_container CONFIG)).
@@ -20,13 +21,28 @@ FetchContent_Declare(
     xstd-bits
     GIT_REPOSITORY https://github.com/rhalbersma/xstd-bits.git
     GIT_TAG 32bf9ed1e41d6bacdc471960a244c2ce5395cfe9    # 2026-11-29
+    EXCLUDE_FROM_ALL                    # header-only: nothing of it in the toolchain's install
 )
-# Boost from source (1.89: Boost.Hash2, for the XXH64 at the end of tbgen's probe files, and Boost.Container)
+# Boost from source (1.89: Boost.Hash2, for the XXH64 at the end of tbgen's probe files, and Boost.Container). Its
+# tarball (98 MB) is kept in EGDB_DOWNLOAD_DIR, outside the build tree: a build from scratch (rm -rf build) unpacks it
+# again but does not download it again (the hash is the one Boost publishes beside the tarball)
+# (file(DOWNLOAD) skips a file that is there with the right hash; FetchContent itself would download into the build
+# tree every time)
+set(EGDB_DOWNLOAD_DIR "${PROJECT_SOURCE_DIR}/.downloads" CACHE PATH "the downloaded tarballs, kept across build trees")
+set(_boost_hash SHA256=67acec02d0d118b5de9eb441f5fb707b3a1cdd884be00ca24b9a73c995511f74)
+set(_boost_tarball "${EGDB_DOWNLOAD_DIR}/boost-1.89.0-cmake.tar.xz")
+file(DOWNLOAD https://github.com/boostorg/boost/releases/download/boost-1.89.0/boost-1.89.0-cmake.tar.xz
+     "${_boost_tarball}" EXPECTED_HASH ${_boost_hash} SHOW_PROGRESS STATUS _boost_status)
+list(GET _boost_status 0 _boost_code)
+if(NOT _boost_code EQUAL 0)
+    message(FATAL_ERROR "Boost: download into ${_boost_tarball} failed: ${_boost_status}")
+endif()
 set(BOOST_INCLUDE_LIBRARIES hash2 container)
 set(BOOST_SKIP_INSTALL_RULES OFF)        # xstd-bits exports its targets, and with them Boost::container
 FetchContent_Declare(
     Boost
-    URL https://github.com/boostorg/boost/releases/download/boost-1.89.0/boost-1.89.0-cmake.tar.xz
+    URL "${_boost_tarball}"
+    URL_HASH ${_boost_hash}
     DOWNLOAD_EXTRACT_TIMESTAMP ON
     EXCLUDE_FROM_ALL
 )
@@ -102,40 +118,84 @@ egdb_board(egdb_6x6_checkers src/egdb_6x6.cpp 6 6 1)
 # Black-to-move losses) for dtm, dtc and dtz, bit planes per group (see thompson86/)
 egdb_board(thompson86 thompson86/thompson86.cpp 6 6 0)
 
-# a Syzygy (rtbgen) style build on top of egdb_6x6's rules: two-sided files per material for dtm, dtc and dtz, with
-# WDL as a by-product, the per-material index of thompson86 (see tbgen/): itbgen for international draughts, ctbgen with the rules of English
-# checkers (the first letter names the rules, as the r of rtbgen names regular chess)
-egdb_board(itbgen tbgen/tbgen.cpp 6 6 0)
-egdb_board(ctbgen tbgen/tbgen.cpp 6 6 1)
-# their verifiers, as rtbver beside rtbgen: the same source with -DEGDB_TBVER=1, every position of a material's probe
-# files against its moves
-egdb_board(itbver tbgen/tbgen.cpp 6 6 0)
-target_compile_definitions(itbver PRIVATE EGDB_TBVER=1)
-egdb_board(ctbver tbgen/tbgen.cpp 6 6 1)
-target_compile_definitions(ctbver PRIVATE EGDB_TBVER=1)
-# the objectives (see tbgen.cpp): the same rules, another end of the game. Giveaway (1): the side without moves wins;
-# breakthrough (2): the first to promote wins
-egdb_board(itbgen_giveaway tbgen/tbgen.cpp 6 6 0)
-target_compile_definitions(itbgen_giveaway PRIVATE EGDB_OBJECTIVE=1)
-egdb_board(itbver_giveaway tbgen/tbgen.cpp 6 6 0)
-target_compile_definitions(itbver_giveaway PRIVATE EGDB_TBVER=1 EGDB_OBJECTIVE=1)
-egdb_board(itbgen_breakthrough tbgen/tbgen.cpp 6 6 0)
-target_compile_definitions(itbgen_breakthrough PRIVATE EGDB_OBJECTIVE=2)
-egdb_board(itbver_breakthrough tbgen/tbgen.cpp 6 6 0)
-target_compile_definitions(itbver_breakthrough PRIVATE EGDB_TBVER=1 EGDB_OBJECTIVE=2)
+# ---------------------------------------------------------------- the toolchain
+#
+# tbgen and tbver (see tbgen/), a Syzygy (rtbgen) style builder and its verifier, are built once per rules, objective and
+# board, and named as GCC names its cross compilers: <rules>[-<objective>]-<board>-tbgen (and -tbver), e.g.
+# international-6x6-tbgen, checkers-giveaway-6x6-tbgen, international-10x10-tbgen. The board part is what `<tool> board`
+# prints (6x6, 8x8-p0: a1 light, 10x10-j10: without j10). EGDB_TOOLCHAINS picks the ones to build, as gcc's
+# --enable-targets (default all; e.g. -DEGDB_TOOLCHAINS="international-6x6;checkers-breakthrough-6x6").
+# `cmake --install build --prefix <database project>/toolchain` installs them with the Snakefile and the CMake package
+# (find_package(egdb), egdb_databases()) for a database project (see databases/README.md).
+#   egdb_toolchain(<rules> <objective> <board> <width> <height> [PARITY <0|1>] [LAKE ...] [BOARD <type>])
+set(EGDB_TOOLCHAINS "all" CACHE STRING "the toolchains to build: all, or a list of <rules>[-<objective>]-<board>")
+set_property(GLOBAL PROPERTY EGDB_BUILT_TOOLCHAINS "")
+function(egdb_toolchain rules objective board width height)
+    set(objectives standard giveaway breakthrough)
+    list(FIND objectives ${objective} number)
+    if(number LESS 0)
+        message(FATAL_ERROR "egdb_toolchain: objective ${objective} is not one of ${objectives}")
+    endif()
+    if(objective STREQUAL "standard")
+        set(prefix ${rules}-${board})
+    else()
+        set(prefix ${rules}-${objective}-${board})
+    endif()
+    if(NOT EGDB_TOOLCHAINS STREQUAL "all" AND NOT prefix IN_LIST EGDB_TOOLCHAINS)
+        return()
+    endif()
+    if(rules STREQUAL "checkers")
+        set(checkers 1)
+    elseif(rules STREQUAL "international")
+        set(checkers 0)
+    else()
+        message(FATAL_ERROR "egdb_toolchain: rules ${rules} is not international or checkers")
+    endif()
+    egdb_board(${prefix}-tbgen tbgen/tbgen.cpp ${width} ${height} ${checkers} ${ARGN})
+    egdb_board(${prefix}-tbver tbgen/tbgen.cpp ${width} ${height} ${checkers} ${ARGN})
+    target_compile_definitions(${prefix}-tbgen PRIVATE EGDB_OBJECTIVE=${number})
+    target_compile_definitions(${prefix}-tbver PRIVATE EGDB_OBJECTIVE=${number} EGDB_TBVER=1)
+    install(TARGETS ${prefix}-tbgen ${prefix}-tbver RUNTIME DESTINATION bin)
+    set_property(GLOBAL APPEND PROPERTY EGDB_BUILT_TOOLCHAINS ${prefix})
+endfunction()
 
-# the same programs on the full boards: English checkers on 8x8 and international draughts on 10x10 (egdb_* for its
-# perft and the slice solver that tbgen's checkall compares with)
+# the 6x6 arsenal: both rules, every objective (standard: no moves loses; giveaway: no moves wins; breakthrough: the
+# first promotion wins)
+foreach(rules IN ITEMS international checkers)
+    foreach(objective IN ITEMS standard giveaway breakthrough)
+        egdb_toolchain(${rules} ${objective} 6x6 6 6)
+    endforeach()
+endforeach()
+# the full boards: English checkers on 8x8 and international draughts on 10x10 (egdb_* for its perft and the slice
+# solver that tbgen's checkall compares with)
 egdb_board(egdb_8x8_checkers src/egdb_6x6.cpp 8 8 1)
 egdb_board(egdb_10x10 src/egdb_6x6.cpp 10 10 0)
-egdb_board(ctbgen_8x8 tbgen/tbgen.cpp 8 8 1)
-egdb_board(itbgen_10x10 tbgen/tbgen.cpp 10 10 0)
-
+egdb_toolchain(checkers standard 8x8 8 8)
+egdb_toolchain(international standard 10x10 10 10)
 # a few boards of the kings-only sites, now with men: 8x8 with a1 light (the colouring of Italian and Spanish draughts,
 # here with the checkers rules), 10x10 without j10 (Mertens; no colour mirror: both colours of every material), and a
 # board with an odd side (6 wide, 5 high: the colour mirror is the reflection in the middle row)
-egdb_board(ctbgen_8x8_p0 tbgen/tbgen.cpp 8 8 1 PARITY 0)
-egdb_board(itbgen_10x10_j10 tbgen/tbgen.cpp 10 10 0 BOARD tabula::draughts::mertens_cut_j10)
-egdb_board(itbgen_6x5 tbgen/tbgen.cpp 6 5 0)
+egdb_toolchain(checkers standard 8x8-p0 8 8 PARITY 0)
+egdb_toolchain(international standard 10x10-j10 10 10 BOARD tabula::draughts::mertens_cut_j10)
+egdb_toolchain(international standard 6x5 6 5)
 # more than 64 squares (bitboards of two blocks): Canadian draughts' 12x12 board with the international rules
-egdb_board(itbgen_12x12 tbgen/tbgen.cpp 12 12 0 BOARD tabula::draughts::canadian)
+egdb_toolchain(international standard 12x12 12 12 BOARD tabula::draughts::canadian)
+
+# The default build is the toolchain: the tbgen and tbver above, nothing else. The research programs are built on
+# request, one by one (--target egdb_6x6) or together (--target research)
+set(EGDB_RESEARCH egdb egdb_fast bench_index_6x6 egdb_6x6 egdb_6x6_checkers thompson86 egdb_8x8_checkers egdb_10x10)
+set_target_properties(${EGDB_RESEARCH} PROPERTIES EXCLUDE_FROM_ALL ON)
+add_custom_target(research DEPENDS ${EGDB_RESEARCH})
+
+# the package a database project finds (find_package(egdb HINTS <project>/toolchain)): egdb_databases() and the list of
+# toolchains in this install, the Snakefile beside it, and the commit the tools were built from (a store records it)
+get_property(EGDB_BUILT_TOOLCHAINS GLOBAL PROPERTY EGDB_BUILT_TOOLCHAINS)
+execute_process(COMMAND git -C ${CMAKE_CURRENT_SOURCE_DIR} describe --always --dirty --abbrev=12
+                OUTPUT_VARIABLE EGDB_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+include(CMakePackageConfigHelpers)
+configure_file(cmake/egdbConfig.cmake.in ${CMAKE_CURRENT_BINARY_DIR}/egdbConfig.cmake @ONLY)
+write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/egdbConfigVersion.cmake COMPATIBILITY SameMajorVersion)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/egdbConfig.cmake ${CMAKE_CURRENT_BINARY_DIR}/egdbConfigVersion.cmake
+              cmake/EgdbDatabases.cmake DESTINATION lib/cmake/egdb)
+install(FILES tbgen/Snakefile DESTINATION share/egdb/tbgen)
+install(FILES src/snakemake_plan.py DESTINATION share/egdb/src)

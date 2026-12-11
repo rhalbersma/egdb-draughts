@@ -4,11 +4,12 @@
 //          http://www.boost.org/LICENSE_1_0.txt)
 
 // tbgen: Syzygy style builds (after R. de Man's rtbgen, the "regular" chess tablebase generator) for draughts, two-sided,
-// for three metrics, with the per-material index of thompson86 (src/materials_6x6.hpp). As rtbgen's letter names its
-// chess variant, the first letter names the rules: itbgen for international draughts, ctbgen for English checkers
-// (-DEGDB_6X6_CHECKERS=1). Built for one board (see src/egdb_6x6.cpp: EGDB_WIDTH, EGDB_HEIGHT; the CMake targets itbgen
-// and ctbgen on 6x6, itbgen_10x10, ctbgen_8x8), which names the top of the tree (6x6/, 8x8/, 10x10/) and which
-// `tbgen board` prints. Below, `tbgen` stands for either program. The value of
+// for three metrics, with the per-material index of thompson86 (src/materials_6x6.hpp). Built once per rules
+// (international draughts, or English checkers with -DEGDB_6X6_CHECKERS=1), objective (-DEGDB_OBJECTIVE, below) and
+// board (see src/egdb_6x6.cpp: EGDB_WIDTH, EGDB_HEIGHT), and named as GCC names its cross compilers:
+// <rules>[-<objective>]-<board>-tbgen (CMake: international-6x6-tbgen, checkers-giveaway-6x6-tbgen,
+// international-10x10-tbgen, ...); `tbgen board` prints the board, the rules and the objective. Below, `tbgen` stands
+// for any of them. The value of
 // a position, for the side to move:
 //   0          draw
 //   2n + 2     win in n plies (n >= 1; giveaway n >= 0, 0: no move)
@@ -54,7 +55,7 @@
 // files; each probe file is written once, sequentially.
 //
 // build: g++-14 -std=c++23 -O2 -march=native -fopenmp -I<xstd-bits>/include -I<xstd-ints>/include
-//        -I<xstd-misc>/include -I<tabula>/include tbgen/tbgen.cpp -lzstd -ltbb -o itbgen
+//        -I<xstd-misc>/include -I<tabula>/include tbgen/tbgen.cpp -lzstd -ltbb -o international-6x6-tbgen
 // usage: tbgen build <dir> wp bp wm bm dtm [seq|par|threads=N] [bits=8|4] [primary=depth|wdl] [frontier|scan|cell8|rtb] [auto|groups|bytes|array] [stats] [material|tempi|configuration] [mem=MB]
 //                                                            gen of one material (the probe files of the materials its
 //                                                            moves lead into must exist): its .dtm and .wdl files; the
@@ -65,8 +66,14 @@
 //                                                            probe files: every position against its moves, the .wdl
 //                                                            against the .dtm
 //        tbgen board                                        the board and rules of this binary (e.g. "8x8 checkers")
-//        tbgen plan n <metric> [granularity]                per stored material with at most n pieces: slots,
-//                                                            positions, groups, the largest group, MB needed (rung 0)
+//        tbgen configure n <metric> [granularity]           per stored material with at most n pieces: slots,
+//                                                            positions, groups, the largest group, MB needed (rung 0);
+//                                                            run once by a database project's configure step (plan:
+//                                                            the same, its old name)
+//        tbgen check <dir> <name>                           the integrity of a material's probe files (name as the
+//                                                            store's, np-wp-bp-wm-bm): the tag, the XXH64 at the end and
+//                                                            the package's structure. Exit 0 ok, 1 damaged, 77 not built
+//                                                            (ctest's SKIP_RETURN_CODE)
 //        tbgen checkall <dir> n dtm [threads]               every material of at most n pieces against egdb_6x6
 //                                                            (built in memory); every value against its successors;
 //                                                            the .wdl against the values
@@ -109,6 +116,7 @@ template<class T> using FlatSet = std::flat_set<T>;
 template<class T> using FlatSet = boost::container::flat_set<T>;
 #define EGDB_SORTED_UNIQUE boost::container::ordered_unique_range
 #endif
+#include <semaphore>
 #include <thread>
 #include <tuple>
 
@@ -139,8 +147,8 @@ std::string duration(double s)
 
 // ---------------------------------------------------------------- the objective
 //
-// The same moves, another end of the game: a compile-time choice (-DEGDB_OBJECTIVE=0, 1 or 2; the targets itbgen,
-// itbgen_giveaway, itbgen_breakthrough and their tbver):
+// The same moves, another end of the game: a compile-time choice (-DEGDB_OBJECTIVE=0, 1 or 2; the targets
+// international-6x6-tbgen, international-giveaway-6x6-tbgen, international-breakthrough-6x6-tbgen, and as for checkers):
 //   0 standard     a side without moves (no pieces included) loses
 //   1 giveaway     a side without moves (no pieces included) wins: a win in 0 plies. The dtm parity turns over: a win
 //                  takes an even number of plies and a loss an odd one (WIN_PARITY)
@@ -2950,6 +2958,11 @@ MemoryNeed memory_need(Material c)
         std::uint64_t const inputs = input_bytes(c);
         std::uint64_t const sink_bytes = (g_byte_sink ? 2 * mi.size : 4 * mi.size) / (one && g_byte_sink ? 2 : 1);   // the sides it holds
         m.rung0 = FIXED_BYTES + m.meta(false) + inputs + sink_bytes + std::max(transient, writing);
+        // the same with every sub-table of the files written side by side (writers_that_fit): a grammar build each
+        // (RePair's tables, the sequence, the pages), the don't-care bits once. A gen claims it when it fits the budget
+        int const n_sub = (g_full ? 3 : 2) * sides(c);
+        std::uint64_t const writing_all = std::uint64_t(n_sub) * ((std::uint64_t(96) << 20) + 3 * mi.size) + std::uint64_t(sides(c)) * mi.size / 8;
+        m.rung0_write = FIXED_BYTES + m.meta(false) + inputs + sink_bytes + std::max(transient, writing_all);
         m.rung1 = FIXED_BYTES + m.meta(true) + inputs + 2 * T + 2 * m.positions + std::max(transient, writing);
         return m;
 }
@@ -2959,8 +2972,10 @@ bool g_write_stats = false;                                     // the build opt
 // The stats file (build option stats), log/gen/<name>.stats: per side to move, the
 // legal positions won and lost in every number of plies (exact), the draws, and the longest win and loss with a
 // position (as rtbgen --stats). One pass over the sink in parallel blocks, before the files are closed.
-template<class ExecutionPolicy>
-void write_stats(std::string const& dir, Material c, MatIndex const& mi, DepthSink<std::uint16_t> const& sink, ExecutionPolicy const& policy)
+// value(side, slot): the value of every slot of both sides to move (a one-sided material: Black to move the mirror
+// images); from the values in memory at the end of a gen, or after the fact from the final files (command stats)
+template<class Value, class ExecutionPolicy>
+void write_stats(std::string const& dir, Material c, MatIndex const& mi, Value const& value, ExecutionPolicy const& policy)
 {
         constexpr int MAXP = 4096;
         struct Side {
@@ -2979,7 +2994,7 @@ void write_stats(std::string const& dir, Material c, MatIndex const& mi, DepthSi
                         std::uint64_t d = 0, sw = 0, sl = 0;
                         int lw = -1, ll = -1;
                         for (std::uint64_t j = a; j < b; ++j) {
-                                std::uint16_t const v = sink.at(side, j);
+                                std::uint16_t const v = value(side, j);
                                 if (v == 0) { ++d; continue; }                                  // a draw
                                 int const n = std::min(plies(v), MAXP - 1);
                                 auto& h = is_win(v) ? w : l;
@@ -3014,13 +3029,16 @@ void write_stats(std::string const& dir, Material c, MatIndex const& mi, DepthSi
         }
 }
 
-// the files of a material (below): their sub-tables, a RePair grammar per file and side to move, built one at a time,
-// then the files packed from them at once
+// the files of a material (below): their sub-tables, a RePair grammar per file and side to move, built side by side as
+// far as the memory claim allows (writers; 1: one at a time), then the files packed from them at once
 struct SubTables {
         std::array<std::vector<sl::Packed>, 3> t;               // the full file, the .dtm, the .wdl: per side to move (empty: not written)
         std::uint64_t left_out = 0;                             // the capture positions the .dtm and .wdl leave out (both sides)
         int disk_passes = 0;                                    // RePair passes on disk (a sequence beyond ram_symbols)
         std::uint64_t disk_bytes = 0;
+        // the grammar builds that may run side by side (each a thread holding a slot); null: one at a time, in turn
+        std::counting_semaphore<64>* writers = nullptr;
+        std::mutex mx;                                          // the disk counts
 };
 struct FileBytes { std::array<std::uint64_t, 3> bytes{}; };    // as SubTables::t
 void write_log_head();
@@ -3035,6 +3053,25 @@ void flatten_inputs(Material c, ExecutionPolicy const& policy);
 
 // the peak resident set from now on (Linux: clear_refs 5 resets the high-water mark)
 void reset_peak_rss() { std::ofstream("/proc/self/clear_refs") << "5"; }
+
+// the resident set now, in bytes (Linux: /proc/self/statm, its second field in pages)
+std::uint64_t rss_bytes()
+{
+        std::uint64_t pages = 0, resident = 0;
+        std::ifstream("/proc/self/statm") >> pages >> resident;
+        return resident * std::uint64_t(::sysconf(_SC_PAGESIZE));
+}
+
+// the sub-tables' grammar builds that fit side by side: n of them (the files' sub-tables, both sides to move), each
+// RePair's tables (96 MB), its sequence (2 bytes per position) and its pages (at most a byte per position), in what is
+// left of the claim (claim_mb, 0: none) beside the resident set now. At least 1. EGDB_WRITERS=k: k (at most n)
+int writers_that_fit(std::uint64_t claim_mb, std::uint64_t rss, std::uint64_t slots, int n)
+{
+        if (char const* e = std::getenv("EGDB_WRITERS")) return std::clamp(std::atoi(e), 1, n);
+        if (claim_mb == 0) return n;
+        std::uint64_t const claim = claim_mb << 20, build = (std::uint64_t(96) << 20) + 3 * slots;
+        return int(std::clamp<std::uint64_t>(claim > rss ? (claim - rss) / build : 0, 1, std::uint64_t(n)));
+}
 
 // gen of material c: its values in memory (the 8-bit sink; group files at rung 1), the materials its moves lead into
 // read from their .dtm files, then its two probe files from the values in memory. No files besides the probe files
@@ -3101,25 +3138,39 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
                         losses[side].fetch_add(nl, std::memory_order_relaxed);
                         for (int cur = longest.load(); lg > cur && !longest.compare_exchange_weak(cur, lg);) {}
                 });
-        if (g_write_stats) write_stats(dir, c, mi, *sink, policy);
+        if (g_write_stats) write_stats(dir, c, mi, [&](int s, std::uint64_t i) { return sink->at(s, i); }, policy);
         // the probe files, from the values in memory (as rtbgen compresses its tables before it exits). The grammar is
         // built in memory while the sequence fits what is left of the claim (no claim: always)
         auto const tw = std::chrono::steady_clock::now();
         reset_peak_rss();
         // the claim covers rung 0, which counts the grammar build in memory; a smaller claim leaves fewer symbols
         std::uint64_t ram_symbols = ~std::uint64_t(0);
-        if (g_mem_mb != 0) {
+        // the sub-tables side by side, as many as fit in the claim beside what is resident now (each in memory then);
+        // else one at a time, so that the write needs the memory of one grammar build: the full file's (for the gens
+        // and vers that read c, and c's own ver) White then Black to move, then the .dtm's, then the .wdl's. Then the
+        // files. A line each in the log, as each sub-table is done
+        int const n_sub = (g_full ? 3 : 2) * sides(c), writers = writers_that_fit(g_mem_mb, rss_bytes(), mi.size, n_sub);
+        if (writers == 1 && g_mem_mb != 0) {
                 std::uint64_t const need = memory_need(c).rung0, claim = g_mem_mb << 20, seq = 2 * mi.size;
                 if (need > claim) ram_symbols = std::max<std::uint64_t>(claim + seq > need ? (claim + seq - need) / 2 : 0, std::uint64_t(1) << 20);
         }
-        // the sub-tables one at a time, so that the write needs the memory of one grammar build: the full file's (for the
-        // gens and vers that read c, and c's own ver) White then Black to move, then the .dtm's, then the .wdl's; then
-        // the files. A line each in the log
         auto const value = [&](int s, std::uint64_t i) { return sink->at(s, i); };
         SubTables st;
+        std::printf("%s writing: %d of %d sub-tables side by side (claim %s MB, resident %s MB)\n", rtb::date_time().c_str(), writers, n_sub,
+                    g_mem_mb ? thousands(g_mem_mb).c_str() : "none", thousands(rss_bytes() >> 20).c_str());
         write_log_head();
-        if (g_full) full_sub_tables(dir, c, value, ram_symbols, st);
-        probe_sub_tables(dir, c, value, ram_symbols, policy, st);
+        if (writers > 1) {
+                std::counting_semaphore<64> slots(writers);
+                st.writers = &slots;
+                std::jthread full;                              // the full file's sub-tables beside the probe files'
+                if (g_full) full = std::jthread([&] { full_sub_tables(dir, c, value, ram_symbols, st); });
+                probe_sub_tables(dir, c, value, ram_symbols, policy, st);
+                if (full.joinable()) full.join();
+                st.writers = nullptr;
+        } else {
+                if (g_full) full_sub_tables(dir, c, value, ram_symbols, st);
+                probe_sub_tables(dir, c, value, ram_symbols, policy, st);
+        }
         FileBytes const fb = write_files(dir, c, st);
         double const t_write = seconds_since(tw);
         std::uint64_t const peak_write = peak_rss_mb();
@@ -3178,13 +3229,13 @@ void print_plan(std::vector<Material> const& mats)
         for (Material const c : mats)
                 for (Material const m : successors_of(c))
                         if (in.contains(m)) { reads[c].push_back(m); readers[m].push_back(c); }
-        constexpr std::size_t K = 9;
-        std::array<std::string, K> const head{ "material", "per_side", "positions", "groups", "max_group", "rung0_mb", "rung1_mb", "reads", "read_by" };
+        constexpr std::size_t K = 10;
+        std::array<std::string, K> const head{ "material", "per_side", "positions", "groups", "max_group", "rung0_mb", "rung1_mb", "reads", "read_by", "write_mb" };
         std::vector<std::pair<std::string, std::array<std::uint64_t, K - 1>>> rows;
         std::uint64_t total = 0, n_one = 0;
         for (Material const c : mats) {
                 MemoryNeed const m = memory_need(c);
-                rows.push_back({ probe_name(c), { m.slots, m.positions, m.groups, m.max_group, to_mb(m.rung0), to_mb(m.rung1), reads[c].size(), readers[c].size() } });
+                rows.push_back({ probe_name(c), { m.slots, m.positions, m.groups, m.max_group, to_mb(m.rung0), to_mb(m.rung1), reads[c].size(), readers[c].size(), to_mb(m.rung0_write) } });
                 total += std::uint64_t(sides(c)) * mat_index(c).size;
                 n_one += one_sided(c);
         }
@@ -3413,13 +3464,20 @@ void sub_table(std::string const& dir, Material c, int k, int s, rpvf::Source16 
                std::uint64_t ram_symbols, SubTables& out)
 {
         std::uint64_t const size = mat_index(c).size;
-        std::string const spill = probe_path(dir, c, file_kind[k]) + ".repair";        // a pass on disk only if the sequence does not fit ram_symbols
+        // a pass on disk only if the sequence does not fit ram_symbols
+        std::string const spill = probe_path(dir, c, file_kind[k]) + (s ? ".B" : ".W") + ".repair";
+        if (out.writers) out.writers->acquire();
         auto const t = std::chrono::steady_clock::now();
         rpvf::WideStats st;
-        sl::Packed const& p = out.t[std::size_t(k)].emplace_back(pg_build(source, size, value, k != 2, probe_name(c), ram_symbols, spill, st));
+        sl::Packed& p = out.t[std::size_t(k)][std::size_t(s)];          // its slot (sub_tables_of: one per side to move)
+        p = pg_build(source, size, value, k != 2, probe_name(c), ram_symbols, spill, st);
         double const sec = seconds_since(t);
-        out.disk_passes += st.disk_passes;
-        out.disk_bytes += st.disk_bytes;
+        if (out.writers) out.writers->release();
+        {
+                std::lock_guard const lock(out.mx);
+                out.disk_passes += st.disk_passes;
+                out.disk_bytes += st.disk_bytes;
+        }
         std::uint64_t const bytes = p.dat.size() + p.gra.size() + p.huf.size() + 8 * (p.pri.size() + p.top.size());
         std::string const disk = st.disk_passes ? "  (RePair on disk: " + std::to_string(st.disk_passes) + " passes, " + thousands(st.disk_bytes) + " bytes)" : "";
         std::printf("%s %5s %4s %15s %15s %6zu %15s %8.3f %9s %10.3f %13s%s\n", rtb::date_time().c_str(), file_kind[k], s ? "B" : "W", thousands(size).c_str(),
@@ -3427,6 +3485,18 @@ void sub_table(std::string const& dir, Material c, int k, int s, rpvf::Source16 
                     per_byte(size, bytes).c_str(), sec,
                     thousands(std::uint64_t(double(size) / std::max(sec, 1e-6))).c_str(), disk.c_str());
         std::fflush(stdout);
+}
+
+// the sub-tables of file k for both sides to move: build(s) for side s, in turn, or as threads when out.writers (each
+// waiting for a slot there). Their slots are made first, so that each build fills its own
+template<class Build>
+void sub_tables_of(Material c, int k, SubTables& out, Build const& build)
+{
+        int const ns = sides(c);
+        out.t[std::size_t(k)].resize(std::size_t(ns));
+        if (!out.writers) { for (int s = 0; s < ns; ++s) build(s); return; }
+        std::vector<std::jthread> threads;
+        for (int s = 0; s < ns; ++s) threads.emplace_back([&build, s] { build(s); });
 }
 
 // The sub-tables of the probe files of material c from its values: value(s, i), the value of slot i with side s to move;
@@ -3490,8 +3560,10 @@ void probe_sub_tables(std::string const& dir, Material c, Value const& value, st
         };
         auto const dterm = [&](std::uint16_t v) { return drank[std::size_t(to_depth(Metric::dtm, v))]; };
         auto const wterm = [&](std::uint16_t v) { return wrank[wdl_of(v)]; };
-        for (int s = 0; s < ns; ++s) sub_table(dir, c, 1, s, source(s, dterm), left[std::size_t(s)].load(), dval, ram_symbols, out);
-        for (int s = 0; s < ns; ++s) sub_table(dir, c, 2, s, source(s, wterm), left[std::size_t(s)].load(), wval, ram_symbols, out);
+        // the .dtm's and the .wdl's (side by side: all four at once, as the slots allow)
+        std::jthread dtm([&] { sub_tables_of(c, 1, out, [&](int s) { sub_table(dir, c, 1, s, source(s, dterm), left[std::size_t(s)].load(), dval, ram_symbols, out); }); });
+        if (!out.writers) dtm.join();
+        sub_tables_of(c, 2, out, [&](int s) { sub_table(dir, c, 2, s, source(s, wterm), left[std::size_t(s)].load(), wval, ram_symbols, out); });
 }
 
 // the sub-tables of the full file of material c, full/<name>.full: the depth index of every slot, the capture
@@ -3510,7 +3582,7 @@ void full_sub_tables(std::string const& dir, Material c, Value const& value, std
                 }
         std::vector<std::uint16_t> dval, drank(4096, 0);
         for (unsigned d = 0; d < 4096; ++d) if (seen[d]) { drank[d] = std::uint16_t(dval.size()); dval.push_back(std::uint16_t(d)); }
-        for (int s = 0; s < ns; ++s) {
+        sub_tables_of(c, 0, out, [&](int s) {
                 auto const source = [&, s](rpvf::Feed16 const& feed) {
                         std::vector<std::uint16_t> buf;
                         buf.reserve(1 << 16);
@@ -3521,7 +3593,7 @@ void full_sub_tables(std::string const& dir, Material c, Value const& value, std
                         if (!buf.empty()) feed(buf.data(), buf.size());
                 };
                 sub_table(dir, c, 0, s, source, 0, dval, ram_symbols, out);
-        }
+        });
 }
 
 // the files of material c from their sub-tables (those built): each the sub-tables concatenated (syzygy_layouts' pack),
@@ -3855,6 +3927,43 @@ bool tbver_material(std::string const& dir, Material c, ExecutionPolicy const& p
         return ok;
 }
 
+// check <dir> <name>: the integrity of a material's two probe files, without its values (a database project's ctest):
+// each file's size against its header, the XXH64 at the end against its bytes, the tag (rules, objective, board, kind),
+// and the package's structure as a probe opens it. 0 both sound, 1 damaged or only one there, 77 neither (not built yet)
+int check_material(std::string const& dir, std::string const& name)
+{
+        int np = 0, wp = 0, bp = 0, wm = 0, bm = 0;
+        if (std::sscanf(name.c_str(), "%d-%d-%d-%d-%d", &np, &wp, &bp, &wm, &bm) != 5 || np != wp + bp || wm > wp || bm > bp || wm < 0 || bm < 0) {
+                std::cerr << "check: not a material name (np-wp-bp-wm-bm): " << name << std::endl;
+                return 2;
+        }
+        Material const m{ wm, wp - wm, bm, bp - bm };
+        if (!stored(m) || probe_name(m) != name) { std::cerr << "check: " << name << " is not a stored material of this board" << std::endl; return 2; }
+        bool const has_dtm = std::filesystem::exists(probe_path(dir, m, "dtm")), has_wdl = std::filesystem::exists(probe_path(dir, m, "wdl"));
+        if (!has_dtm && !has_wdl) { std::cout << "check " << name << ": not built" << std::endl; return 77; }
+        bool ok = true;
+        for (std::string const kind : { "dtm", "wdl" }) {
+                std::string const path = probe_path(dir, m, kind);
+                std::ifstream in(path, std::ios::binary);
+                if (!in) { std::cout << "check " << name << ": " << path << " missing" << std::endl; ok = false; continue; }
+                std::vector<std::uint8_t> const bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                sl::PackHeader h{};
+                if (bytes.size() < sizeof h + 8) { std::cout << "check " << name << ": " << path << " too short" << std::endl; ok = false; continue; }
+                std::memcpy(&h, bytes.data(), sizeof h);
+                std::uint64_t trailer = 0;
+                for (int k = 0; k < 8; ++k) trailer |= std::uint64_t(bytes[bytes.size() - 8 + std::size_t(k)]) << (8 * k);
+                std::uint64_t const x = xxh64_pages(bytes.data(), bytes.size() - 8);
+                std::string why;
+                if (h.file_bytes != bytes.size()) why = std::format("{} bytes, the header says {}", bytes.size(), h.file_bytes);
+                else if (x != trailer) why = std::format("XXH64 {:016x}, the file ends with {:016x}", x, trailer);
+                else if (!open_probe_file(dir, m, kind, &why)) {}
+                else why.clear();
+                if (!why.empty()) { std::cout << "check " << name << ": " << path << ": " << why << std::endl; ok = false; continue; }
+                std::cout << "check " << name << ": " << kind << " ok, " << thousands(bytes.size()) << " bytes, XXH64 " << std::format("{:016x}", x) << std::endl;
+        }
+        return ok ? 0 : 1;
+}
+
 // ver of material c with the full files (the default; EGDB_FULL=0: tbver_material). (1) The successor check: c's values read from its full file
 // (full/<name>.full, every position), and every position of both sides to move, the capture positions too, against its
 // moves: into c from those values, into the other materials from their full files (one read each, verified by their own
@@ -3984,11 +4093,13 @@ bool probe_positions(std::string const& dir, std::vector<std::string> fens)
 // full <dir> wp bp wm bm: the full file of a finished material from its final files (to give a store built without them
 // its full files): the stored values, and each capture position the
 // best of its captures (the search's lookup, through the other materials' .dtm files)
+// the values of every slot of a finished material from its final files (for the commands full and stats): the .dtm's
+// stored values, and each capture position the best of its captures, through the other materials' .dtm files (decoded
+// in memory, flatten_inputs). val: per side to move (a one-sided material: White to move only)
 template<class ExecutionPolicy>
-bool write_full(std::string const& dir, Material c, ExecutionPolicy const& policy)
+bool final_values(std::string const& dir, Material c, ExecutionPolicy const& policy, std::array<std::vector<std::uint16_t>, 2>& val)
 {
-        if (g_full) { std::cerr << "full: from the .dtm files, not with EGDB_FULL=1" << std::endl; return false; }
-        auto const t0 = std::chrono::steady_clock::now();
+        if (g_full) { std::cerr << "from the .dtm files, not with EGDB_FULL=1" << std::endl; return false; }
         g_dir = dir;
         MatIndex const& mi = mat_index(c);
         open_inputs(dir, c);
@@ -3996,7 +4107,6 @@ bool write_full(std::string const& dir, Material c, ExecutionPolicy const& polic
         std::string why;
         if (!open_probe_file(dir, c, "dtm", &why)) { std::cerr << why << std::endl; return false; }
         int const ns = sides(c);
-        std::array<std::vector<std::uint16_t>, 2> val;
         for (int s = 0; s < ns; ++s) {
                 std::vector<std::uint16_t> d;
                 if (!decode_sub_table(probe_table(c, 0, s), mi.size, d, &why)) { std::cerr << probe_name(c) << ": " << why << std::endl; return false; }
@@ -4009,6 +4119,15 @@ bool write_full(std::string const& dir, Material c, ExecutionPolicy const& polic
                         }
                 });
         }
+        return true;
+}
+
+template<class ExecutionPolicy>
+bool write_full(std::string const& dir, Material c, ExecutionPolicy const& policy)
+{
+        auto const t0 = std::chrono::steady_clock::now();
+        std::array<std::vector<std::uint16_t>, 2> val;
+        if (!final_values(dir, c, policy, val)) return false;
         g_frozen = true;
         SubTables st;
         write_log_head();
@@ -4020,6 +4139,21 @@ bool write_full(std::string const& dir, Material c, ExecutionPolicy const& polic
         return true;
 }
 
+// stats <dir> wp bp wm bm: the stats file of a finished material (log/gen/<name>.stats, as the build option stats
+// writes it) from its final files, after the fact
+template<class ExecutionPolicy>
+bool stats_after(std::string const& dir, Material c, ExecutionPolicy const& policy)
+{
+        auto const t0 = std::chrono::steady_clock::now();
+        std::array<std::vector<std::uint16_t>, 2> val;
+        if (!final_values(dir, c, policy, val)) return false;
+        MatIndex const& mi = mat_index(c);
+        bool const one = sides(c) == 1;
+        write_stats(dir, c, mi, [&](int s, std::uint64_t i) { return one && s == 1 ? val[0][mirror_index(mi, i)] : val[std::size_t(s)][i]; }, policy);
+        std::cout << "stats " << probe_name(c) << ": " << dir << "/log/gen/" << probe_name(c) << ".stats, " << duration(seconds_since(t0)) << ", peak RSS "
+                  << thousands(peak_rss_mb()) << " MB" << std::endl;
+        return true;
+}
 } // namespace
 
 int main(int argc, char* argv[])
@@ -4063,7 +4197,8 @@ int main(int argc, char* argv[])
                 run_bench(std::stoi(a[1]), a.size() == 3 ? std::stoi(a[2]) : 2000);
                 return 0;
         }
-        if (a.size() >= 3 && a[0] == "plan" && parse_metric(a[2])) {
+        if (a.size() == 3 && a[0] == "check") return check_material(a[1], a[2]);
+        if (a.size() >= 3 && (a[0] == "configure" || a[0] == "plan") && parse_metric(a[2])) {
                 g_full = full_from_env();
                 // the needs are the engine's (bits=, primary=wdl as for build); `old` gives those of the older loops
                 g_engine = g_cell8 = true;
@@ -4073,7 +4208,7 @@ int main(int argc, char* argv[])
                         else if (a[i] == "primary=wdl") g_eng.bits = 4;
                         else if (a[i] == "primary=depth") {}
                         else if (a[i] == "old") g_engine = false;
-                        else { std::cerr << "plan n wdl|dtz|dtc|dtm [material|tempi|configuration] [bits=N] [primary=wdl] [old]" << std::endl; return 2; }
+                        else { std::cerr << "configure n wdl|dtz|dtc|dtm [material|tempi|configuration] [bits=N] [primary=wdl] [old]" << std::endl; return 2; }
                 }
                 print_plan(stored_materials_up_to(parse_pieces(a[1])));
                 return 0;
@@ -4130,8 +4265,14 @@ int main(int argc, char* argv[])
                 if (a.size() == 7 && a[6].starts_with("threads=")) { g_threads = std::max(1, std::stoi(a[6].substr(8))); limit.emplace(oneapi::tbb::global_control::max_allowed_parallelism, g_threads); }
                 return write_full(a[1], c, std::execution::par) ? 0 : 1;
         }
+        if ((a.size() == 6 || a.size() == 7) && a[0] == "stats") {   // stats <dir> wp bp wm bm [threads=N]: log/gen/<name>.stats from the final files
+                Material const c = mat_at(2);
+                std::optional<oneapi::tbb::global_control> limit;
+                if (a.size() == 7 && a[6].starts_with("threads=")) { g_threads = std::max(1, std::stoi(a[6].substr(8))); limit.emplace(oneapi::tbb::global_control::max_allowed_parallelism, g_threads); }
+                return stats_after(a[1], c, std::execution::par) ? 0 : 1;
+        }
         if (a.size() >= 2 && a[0] == "probe") return probe_positions(a[1], std::vector<std::string>(a.begin() + 2, a.end())) ? 0 : 1;
-        std::cerr << "usage: " << (CHECKERS ? "ctbgen" : "itbgen") << " build <dir> wp bp wm bm dtm [seq|par|threads=N] [bits=8|4] [primary=depth|wdl] [frontier|scan|cell8|rtb] [auto|groups|bytes|array] [stats] [material|tempi|configuration] [mem=MB]"
-                     " | bench n [samples] | plan n dtm|dtc|dtz [granularity] | checkall <dir> n dtm [threads] | cmp86 <dir> <dir_thompson86> n dtm | probe <dir> [FEN...] | full <dir> wp bp wm bm [threads=N]" << std::endl;
+        std::cerr << "usage: tbgen build <dir> wp bp wm bm dtm [seq|par|threads=N] [bits=8|4] [primary=depth|wdl] [frontier|scan|cell8|rtb] [auto|groups|bytes|array] [stats] [material|tempi|configuration] [mem=MB]"
+                     " | bench n [samples] | configure n dtm|dtc|dtz [granularity] | check <dir> <name> | checkall <dir> n dtm [threads] | cmp86 <dir> <dir_thompson86> n dtm | probe <dir> [FEN...] | full <dir> wp bp wm bm [threads=N] | stats <dir> wp bp wm bm [threads=N]" << std::endl;
         return 2;
 }

@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>explorer check</title>
+<style>body { font: 15px/1.5 ui-monospace, Menlo, Consolas, monospace; margin: 24px; } .ok { color: #2e7d32; } .bad { color: #b3261e; }</style>
+</head>
+<body>
+<p>The explorer's values against <code>tbgen probe</code> (check.json, written by scripts/explorer_check.py).</p>
+<pre id="out">running…</pre>
+<script src="egdb.js"></script>
+<script>
+(async () => {
+        const out = document.getElementById('out');
+        const cases = await fetch('check.json', { cache: 'no-store' }).then(r => r.json());
+        const base = new URLSearchParams(location.search).get('store') || 'store/';
+        const S = new egdb.Store(/\.zip$/i.test(base) ? await egdb.zipSource(await egdb.httpFile(base)) : egdb.httpSource(base));
+        const bad = [];
+        let moves = 0;
+        const t0 = performance.now();
+        for (const c of cases) {
+                const p = egdb.parseFen(c.fen);
+                let a;
+                try { a = await S.analyse(p); } catch (e) { bad.push(`${c.fen}: ${e.message || e}`); continue; }
+                const v = egdb.showValue(a.moves.length ? a.value : await S.probe(p));
+                if (v !== c.value) bad.push(`${c.fen}: ${v}, tbgen ${c.value}`);
+                const got = {};
+                for (const mv of a.moves) got[egdb.fenOf(mv.next)] = egdb.showValue(mv.value);
+                const ek = Object.keys(c.moves).sort(), gk = Object.keys(got).sort();
+                if (ek.join('|') !== gk.join('|')) { bad.push(`${c.fen}: moves ${gk.join(' ')}, tbgen ${ek.join(' ')}`); continue; }
+                for (const k of ek) { ++moves; if (got[k] !== c.moves[k]) bad.push(`${c.fen} -> ${k}: ${got[k]}, tbgen ${c.moves[k]}`); }
+        }
+        const ms = Math.round(performance.now() - t0);
+        out.innerHTML = `<span class="${bad.length ? 'bad' : 'ok'}">${cases.length} positions, ${moves} moves: ${bad.length} differ</span>` +
+                ` (${ms} ms, ${S.reads} page reads, ${S.packages.size} files)\n` + bad.slice(0, 50).join('\n');
+        document.title = bad.length ? 'check: FAIL' : 'check: ok';
+})();
+</script>
+</body>
+</html>

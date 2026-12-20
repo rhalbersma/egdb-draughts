@@ -145,12 +145,24 @@ int main(int argc, char* argv[])
                         check(grew < (std::size_t(64) << 20), "untouched pages are not resident");
 #endif
                 }
-                auto h = AnonymousMemory::allocate(std::size_t(64) << 20, { .huge = true });
-                check(h.has_value() && h->data()[0] == 0 && h->data()[(std::size_t(64) << 20) - 1] == 0, "huge anonymous memory");
+                auto h = AnonymousMemory::allocate((std::size_t(64) << 20) + 5, { .pages = PageHint::huge });
+                check(h.has_value() && h->data()[0] == 0 && h->data()[(std::size_t(64) << 20) + 4] == 0, "huge anonymous memory");
+#ifdef __linux__
+                check(h.has_value() && reinterpret_cast<std::uintptr_t>(h->data()) % (std::size_t(1) << 21) == 0, "huge anonymous memory is 2 MiB aligned");
+                for (std::size_t i = 0; h.has_value() && i < h->size(); i += 4096) h->data()[i] = 1;
+                {
+                        std::ifstream f("/proc/self/smaps");
+                        std::size_t kb = 0;
+                        for (std::string line; std::getline(f, line);) if (line.starts_with("AnonHugePages:")) kb += std::stoul(line.substr(14));
+                        std::cout << "64 MiB huge, written: " << kb / 1024 << " MiB of the process on 2 MiB pages\n";
+                }
+#endif
+                auto b = AnonymousMemory::allocate(std::size_t(8) << 20, { .pages = PageHint::base });
+                check(b.has_value() && b->data()[0] == 0, "base-page anonymous memory");
                 auto z = AnonymousMemory::allocate(0);
                 check(z.has_value() && z->size() == 0, "zero bytes");
                 AnonymousMemory moved = std::move(*h);
-                check(h->data() == nullptr && moved.size() == (std::size_t(64) << 20), "anonymous move");
+                check(h->data() == nullptr && moved.size() == (std::size_t(64) << 20) + 5, "anonymous move");
         }
 
 #ifdef __linux__

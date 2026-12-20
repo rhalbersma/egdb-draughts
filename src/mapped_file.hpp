@@ -25,8 +25,10 @@
 //   prefetch           madvise(MADV_WILLNEED)  madvise(MADV_WILLNEED)  PrefetchVirtualMemory (Windows 8)
 //   noreserve          MAP_NORESERVE: no swap  ignored: always         ignored: the whole size is charged to the
 //                      is reserved             overcommits             commit limit (RAM plus page file)
-//   huge               madvise(MADV_HUGEPAGE)  ignored: no such pages  MEM_LARGE_PAGES if the process holds the
-//                                                                      SeLockMemoryPrivilege, else normal pages
+//   PageHint::huge     2 MiB aligned, and      ignored: no such pages  MEM_LARGE_PAGES if the process holds the
+//                      madvise(MADV_HUGEPAGE)                          SeLockMemoryPrivilege, else normal pages
+//   PageHint::base     madvise(MADV_NOHUGE-    (base pages anyway)     (base pages anyway)
+//                      PAGE)
 //
 // Pages are 4 KiB on Linux and Windows on x86, and 16 KiB on macOS on Apple silicon: a fault there reads 16 KiB.
 
@@ -216,11 +218,13 @@ private:
         bool copied_ = false;
 };
 
+enum class PageHint { any, base, huge };       // the system's choice, base pages only, or huge pages (2 MiB on x86)
+
 // outside AnonymousMemory: a nested class with default member initializers cannot be the default argument of a member
 struct AnonymousOptions
 {
         bool noreserve = false;         // most pages will never be written: reserve no swap for them
-        bool huge = false;              // ask for huge pages (2 MiB on x86)
+        PageHint pages = PageHint::any;
 };
 
 class AnonymousMemory
@@ -247,7 +251,7 @@ public:
                 m.size_ = n;
                 m.span_ = align_up(std::max<std::size_t>(n, 1), page_size());
 #ifdef _WIN32
-                if (opt.huge) {
+                if (opt.pages == PageHint::huge) {
                         if (std::size_t const lp = ::GetLargePageMinimum(); lp != 0) {
                                 std::size_t const span = align_up(m.span_, lp);
                                 if (void* const p = ::VirtualAlloc(nullptr, span, MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES, PAGE_READWRITE)) {
@@ -265,11 +269,27 @@ public:
 #ifdef MAP_NORESERVE
                 if (opt.noreserve) flags |= MAP_NORESERVE;
 #endif
+#ifdef MADV_HUGEPAGE
+                if (opt.pages == PageHint::huge) {
+                        // a huge page needs a 2 MiB aligned 2 MiB range: map 2 MiB more, then cut off the ends
+                        constexpr std::size_t huge = std::size_t(1) << 21;
+                        m.span_ = align_up(m.span_, huge);
+                        void* const r = ::mmap(nullptr, m.span_ + huge, PROT_READ | PROT_WRITE, flags, -1, 0);
+                        if (r == MAP_FAILED) return std::unexpected(why("cannot allocate " + std::to_string(n) + " bytes"));
+                        auto* const lo = static_cast<std::uint8_t*>(r);
+                        auto* const p = lo + (align_up(reinterpret_cast<std::uintptr_t>(lo), huge) - reinterpret_cast<std::uintptr_t>(lo));
+                        if (p != lo) ::munmap(lo, std::size_t(p - lo));
+                        if (std::size_t const tail = huge - std::size_t(p - lo); tail != 0) ::munmap(p + m.span_, tail);
+                        m.base_ = p;
+                        ::madvise(p, m.span_, MADV_HUGEPAGE);           // a hint: base pages if it fails
+                        return m;
+                }
+#endif
                 void* const p = ::mmap(nullptr, m.span_, PROT_READ | PROT_WRITE, flags, -1, 0);
                 if (p == MAP_FAILED) return std::unexpected(why("cannot allocate " + std::to_string(n) + " bytes"));
                 m.base_ = static_cast<std::uint8_t*>(p);
-#ifdef MADV_HUGEPAGE
-                if (opt.huge) ::madvise(p, m.span_, MADV_HUGEPAGE);     // a hint: normal pages if it fails
+#ifdef MADV_NOHUGEPAGE
+                if (opt.pages == PageHint::base) ::madvise(p, m.span_, MADV_NOHUGEPAGE);
 #endif
 #endif
                 return m;

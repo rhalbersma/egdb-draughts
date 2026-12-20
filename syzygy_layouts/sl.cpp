@@ -586,15 +586,16 @@ int hook(void* ext, std::uint64_t idx) { Table const& T = *static_cast<Table con
 inline std::uint64_t mix64(std::uint64_t x) { x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33; x *= 0xc4ceb9fe1a85ec53ULL; x ^= x >> 33; return x; }
 inline std::uint64_t mulhi(std::uint64_t a, std::uint64_t b) { return std::uint64_t((static_cast<unsigned __int128>(a) * b) >> 64); }
 
+// zeroed memory on huge pages where the system allows, for the rest of the process
 template<class T> T* huge_alloc(std::size_t bytes)
 {
-        constexpr std::size_t HUGE = std::size_t(1) << 21;
-        std::size_t const span = xstd::align_up(bytes, HUGE);
-        void* const m = ::mmap(nullptr, span + HUGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        if (m == MAP_FAILED) { std::cerr << "huge_alloc: mmap failed" << std::endl; std::exit(1); }
-        std::uint8_t* const p = xstd::align_up(static_cast<std::uint8_t*>(m), HUGE);
-        ::madvise(p, span, MADV_HUGEPAGE);
-        return reinterpret_cast<T*>(p);
+        static std::mutex lock;
+        static std::vector<AnonymousMemory> kept;
+        auto m = AnonymousMemory::allocate(bytes, { .noreserve = true, .pages = PageHint::huge });
+        if (!m) { std::cerr << "huge_alloc: " << m.error() << std::endl; std::exit(1); }
+        std::lock_guard<std::mutex> const g(lock);
+        kept.push_back(std::move(*m));
+        return reinterpret_cast<T*>(kept.back().data());
 }
 
 struct Directory {

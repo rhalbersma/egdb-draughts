@@ -302,17 +302,19 @@ std::uint16_t from_depth(Metric mt, int d, std::uint8_t r)    // r: the wdl of t
 class ByteSink final : public DepthSink<std::uint16_t>
 {
         MatIndex const& mi_;
+        AnonymousMemory mem_[2], extra_mem_[2];
         std::uint8_t* map_[2]{};                                // the depth index, or an escape token
         std::uint8_t* extra_[2]{};                              // the extra byte of an escape token
         std::size_t size_ = 0;
         std::atomic<bool> beyond_{ false };
         bool one_ = false;                                      // a one-sided material: the White-to-move side only
 
-        static std::uint8_t* plane(std::size_t n, int flags)
+        static std::uint8_t* plane(AnonymousMemory& m, std::size_t n, AnonymousOptions opt)
         {
-                void* const p = ::mmap(nullptr, std::max<std::size_t>(n, 1), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | flags, -1, 0);
-                if (p == MAP_FAILED) { std::cerr << "bytes sink: cannot allocate " << n << " bytes" << std::endl; std::exit(1); }
-                return static_cast<std::uint8_t*>(p);
+                auto p = AnonymousMemory::allocate(n, opt);
+                if (!p) { std::cerr << "bytes sink: " << p.error() << std::endl; std::exit(1); }
+                m = std::move(*p);
+                return m.data();
         }
 
         std::uint16_t value(int side, std::uint64_t i) const
@@ -331,14 +333,9 @@ public:
         ByteSink(Material c, MatIndex const& mi) : mi_(mi), size_(mi.size), one_(one_sided(c))
         {
                 for (int side = 0; side < (one_ ? 1 : 2); ++side) {
-                        map_[side] = plane(size_, 0);
-                        extra_[side] = plane(size_, MAP_NORESERVE);    // rarely touched: no swap reserved for it
+                        map_[side] = plane(mem_[side], size_, {});
+                        extra_[side] = plane(extra_mem_[side], size_, { .noreserve = true });     // rarely touched: no swap reserved for it
                 }
-        }
-        ~ByteSink() override
-        {
-                for (auto* m : map_) if (m) ::munmap(m, std::max<std::size_t>(size_, 1));
-                for (auto* m : extra_) if (m) ::munmap(m, std::max<std::size_t>(size_, 1));
         }
         void begin_group(std::size_t, Group const&) override {}
         void end_group() override {}

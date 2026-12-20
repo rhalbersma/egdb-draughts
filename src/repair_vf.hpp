@@ -26,7 +26,6 @@
 #include <immintrin.h>
 #endif
 #include <fcntl.h>
-#include <sys/mman.h>
 #include <unistd.h>
 #include <algorithm>
 #include <array>
@@ -42,6 +41,7 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
+#include "mapped_file.hpp"
 
 namespace rpvf {
 
@@ -666,19 +666,18 @@ inline std::vector<std::uint8_t> write_wide(std::vector<std::uint16_t> const& se
 // pass touches at random, which 4 KiB pages would turn into TLB misses); pages are taken as they are touched
 template<class T>
 struct HugeArray {
+        AnonymousMemory mem;
         T* p = nullptr;
         std::size_t n = 0;
         explicit HugeArray(std::size_t count) : n(count)
         {
-                void* const m = ::mmap(nullptr, n * sizeof(T), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-                if (m == MAP_FAILED) { std::perror("mmap"); std::exit(1); }
-                ::madvise(m, n * sizeof(T), MADV_HUGEPAGE);
-                p = static_cast<T*>(m);
+                auto m = AnonymousMemory::allocate(n * sizeof(T), { .pages = PageHint::huge });
+                if (!m) { std::fprintf(stderr, "repair: %s\n", m.error().c_str()); std::exit(1); }
+                mem = std::move(*m);
+                p = reinterpret_cast<T*>(mem.data());
         }
-        HugeArray(HugeArray&& o) noexcept : p(std::exchange(o.p, nullptr)), n(std::exchange(o.n, 0)) {}
-        HugeArray& operator=(HugeArray&& o) noexcept { std::swap(p, o.p); std::swap(n, o.n); return *this; }
-        HugeArray(HugeArray const&) = delete;
-        ~HugeArray() { if (p) ::munmap(p, n * sizeof(T)); }
+        HugeArray(HugeArray&& o) noexcept : mem(std::move(o.mem)), p(std::exchange(o.p, nullptr)), n(std::exchange(o.n, 0)) {}
+        HugeArray& operator=(HugeArray&& o) noexcept { mem = std::move(o.mem); p = std::exchange(o.p, nullptr); n = std::exchange(o.n, 0); return *this; }
         T& operator[](std::size_t i) { return p[i]; }
         T const& operator[](std::size_t i) const { return p[i]; }
 };

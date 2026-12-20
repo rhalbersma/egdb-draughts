@@ -22,7 +22,7 @@
 // The memory is anonymous and untouched until a slot is first loaded, so a cache larger than the data costs only the
 // blocks read.
 
-#include <sys/mman.h>
+#include "mapped_file.hpp"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -39,6 +39,7 @@ class SharedBlockCache
         };
         std::size_t n_;
         std::unique_ptr<Slot[]> slots_;
+        AnonymousMemory mem_;
         std::uint8_t* data_;
         std::atomic<std::uint64_t> loads_{ 0 };                 // blocks loaded (the misses)
 
@@ -48,11 +49,11 @@ public:
                 n_(capacity_bytes / BlockBytes < 1 ? 1 : std::size_t(capacity_bytes / BlockBytes)),
                 slots_(new Slot[n_])
         {
-                void* const m = ::mmap(nullptr, n_ * BlockBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-                if (m == MAP_FAILED) throw std::bad_alloc();
-                data_ = static_cast<std::uint8_t*>(m);
+                auto m = AnonymousMemory::allocate(n_ * BlockBytes, { .noreserve = true });
+                if (!m) throw std::bad_alloc();
+                mem_ = std::move(*m);
+                data_ = mem_.data();
         }
-        ~SharedBlockCache() { ::munmap(data_, n_ * BlockBytes); }
         SharedBlockCache(SharedBlockCache const&) = delete;
         SharedBlockCache& operator=(SharedBlockCache const&) = delete;
 

@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <mutex>
 #include <chrono>
 #include <array>
 #include <atomic>
@@ -26,6 +27,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <vector>
+#include "mapped_file.hpp"
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -280,18 +282,17 @@ MatIndex const& mat_index(Material m)
         return it->second;
 }
 
-// a finished file, memory-mapped read-only (random reads)
+// a finished file, memory-mapped read-only (random reads) for the rest of the process
 std::uint8_t const* map_file(std::string const& path, std::size_t size)
 {
-        int fd = ::open(path.c_str(), O_RDONLY);
-        if (fd < 0) { std::cerr << "missing " << path << std::endl; std::exit(1); }
-        struct stat st{};
-        ::fstat(fd, &st);
-        if (std::size_t(st.st_size) != size) { std::cerr << "wrong size " << path << std::endl; std::exit(1); }
-        void* m = ::mmap(nullptr, size, PROT_READ, MAP_SHARED, fd, 0);
-        ::close(fd);
-        if (m == MAP_FAILED) { std::cerr << "mmap failed " << path << std::endl; std::exit(1); }
-        return static_cast<std::uint8_t const*>(m);
+        static std::mutex lock;
+        static std::vector<MappedFile> kept;                    // a mapping stays where it is when its owner moves
+        auto f = MappedFile::open(path);
+        if (!f) { std::cerr << f.error() << std::endl; std::exit(1); }
+        if (f->size() != size) { std::cerr << "wrong size " << path << std::endl; std::exit(1); }
+        std::lock_guard<std::mutex> const g(lock);
+        kept.push_back(std::move(*f));
+        return kept.back().data();
 }
 
 // ---------------------------------------------------------------- bit planes

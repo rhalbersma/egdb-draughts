@@ -20,11 +20,8 @@
 
 #include "layout.hpp"
 #include <xstd/ints/memory.hpp>      // align_up
-#include <fcntl.h>
+#include "../src/mapped_file.hpp"
 #include <immintrin.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <algorithm>
 #include <atomic>
 #include <array>
@@ -150,12 +147,12 @@ inline void write_file(std::string const& path, void const* p, std::size_t n)
         if (!f) { std::fprintf(stderr, "cannot write %s\n", path.c_str()); std::exit(1); }
 }
 
-// a file mapped read-only, followed by one page of zeros (a line is read in pieces that may run past its end)
-// random: no read-ahead, as Fathom asks for its files (a fault reads the one page)
+// a file mapped read-only, followed by zeros (a line is read in pieces that may run past its end), kept mapped by an
+// entry in `keep`. random: no read-ahead, as Fathom asks for its files (a fault reads the one page)
 // SL_ARENA=4k or 2m: files are not mapped but copied into one region of anonymous memory, on 4 KiB pages or (asked
 // for with MADV_HUGEPAGE) on 2 MiB pages. SL_ARENA_DAT=1: only the data files, the indexes and grammars stay mapped.
 // Files are opened by one thread. arena_report() says how much of the region the kernel did put on 2 MiB pages.
-struct Arena { std::uint8_t* base = nullptr; std::size_t used = 0, span = 0; int mode = 0; bool dat_only = false; };
+struct Arena { std::uint8_t* base = nullptr; std::size_t used = 0, span = 0; int mode = 0; bool dat_only = false; AnonymousMemory mem; };
 inline Arena& arena()
 {
         static Arena A = [] {
@@ -164,12 +161,11 @@ inline Arena& arena()
                 if (!e) return a;
                 a.mode = std::string(e) == "2m" ? 2 : 1;
                 a.dat_only = std::getenv("SL_ARENA_DAT") != nullptr;
-                constexpr std::size_t HUGE = std::size_t(1) << 21;
                 a.span = std::size_t(std::getenv("SL_ARENA_GB") ? std::atoi(std::getenv("SL_ARENA_GB")) : 8) << 30;
-                void* const m = ::mmap(nullptr, a.span + HUGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-                if (m == MAP_FAILED) { std::fprintf(stderr, "arena: mmap failed\n"); std::exit(1); }
-                a.base = xstd::align_up(static_cast<std::uint8_t*>(m), HUGE);
-                if (::madvise(a.base, a.span, a.mode == 2 ? MADV_HUGEPAGE : MADV_NOHUGEPAGE) != 0) { std::fprintf(stderr, "arena: madvise failed\n"); std::exit(1); }
+                auto m = AnonymousMemory::allocate(a.span, { .noreserve = true, .pages = a.mode == 2 ? PageHint::huge : PageHint::base });
+                if (!m) { std::fprintf(stderr, "arena: %s\n", m.error().c_str()); std::exit(1); }
+                a.mem = std::move(*m);
+                a.base = a.mem.data();
                 return a;
         }();
         return A;
@@ -194,33 +190,26 @@ inline void arena_report()
                      double(A.used) / 1048576.0, double(rss) / 1024.0, double(huge) / 1024.0);
 }
 
-inline std::uint8_t const* map_file(std::string const& path, std::size_t& size, bool random = false)
+inline std::uint8_t const* map_file(std::string const& path, std::size_t& size, std::vector<MappedFile>& keep, bool random = false)
 {
-        int const fd = ::open(path.c_str(), O_RDONLY);
-        if (fd < 0) { std::fprintf(stderr, "cannot open %s\n", path.c_str()); std::exit(1); }
-        struct stat st;
-        ::fstat(fd, &st);
-        size = std::size_t(st.st_size);
         if (Arena& A = arena(); A.mode && (random || !A.dat_only)) {
+                std::ifstream f(path, std::ios::binary | std::ios::ate);
+                if (!f) { std::fprintf(stderr, "cannot open %s\n", path.c_str()); std::exit(1); }
+                size = std::size_t(f.tellg());
                 std::size_t const need = xstd::align_up(size, 4096) + 4096;
                 if (A.used + need > A.span) { std::fprintf(stderr, "arena: full (SL_ARENA_GB)\n"); std::exit(1); }
                 std::uint8_t* const p = A.base + A.used;
                 A.used += need;
-                for (std::size_t done = 0; done < size; ) {
-                        ssize_t const r = ::pread(fd, p + done, size - done, off_t(done));
-                        if (r <= 0) { std::fprintf(stderr, "cannot read %s\n", path.c_str()); std::exit(1); }
-                        done += std::size_t(r);
-                }
-                ::close(fd);
+                f.seekg(0);
+                if (!f.read(reinterpret_cast<char*>(p), std::streamsize(size))) { std::fprintf(stderr, "cannot read %s\n", path.c_str()); std::exit(1); }
                 return p;
         }
-        std::size_t const span = xstd::align_up(size, 4096) + 4096;
-        void* const m = ::mmap(nullptr, span, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (m == MAP_FAILED) { std::fprintf(stderr, "mmap failed\n"); std::exit(1); }
-        if (size && ::mmap(m, size, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, 0) == MAP_FAILED) { std::fprintf(stderr, "mmap failed %s\n", path.c_str()); std::exit(1); }
-        if (size && random) ::madvise(m, size, MADV_RANDOM);
-        ::close(fd);
-        return static_cast<std::uint8_t const*>(m);
+        auto f = MappedFile::open(path);
+        if (!f) { std::fprintf(stderr, "%s\n", f.error().c_str()); std::exit(1); }
+        if (random) f->advise_random(0);
+        size = f->size();
+        keep.push_back(std::move(*f));
+        return keep.back().data();
 }
 
 using Manifest = std::map<std::string, std::string>;
@@ -267,6 +256,7 @@ struct Table {
         Header H = Header::counts16;
         Grammar g;
         Manifest man;
+        std::vector<MappedFile> files;                          // the files the pointers above point into (open_table)
 };
 
 constexpr std::size_t TOP = 512;
@@ -1167,12 +1157,12 @@ inline bool open_table(std::string const& prefix, Table& T, std::string* why = n
         P.C = unsigned(std::stoul(T.man["line_bytes"])); P.W = unsigned(std::stoul(T.man["code_bits"]));
         P.H = T.man["header"] == "counts16" ? Header::counts16 : T.man["header"] == "counts24" ? Header::counts24 : T.man["header"] == "totals32" ? Header::totals32 : Header::eliasfano;
         P.positions = std::stoull(T.man["positions"]);
-        P.dat = map_file(prefix + ".dat", P.n_dat, true);
-        P.pri = reinterpret_cast<std::uint64_t const*>(map_file(prefix + ".pri", P.n_pri));
-        P.top = reinterpret_cast<std::uint64_t const*>(map_file(prefix + ".top", P.n_top));
-        P.gra = map_file(prefix + ".gra", P.n_gra);
+        P.dat = map_file(prefix + ".dat", P.n_dat, T.files, true);
+        P.pri = reinterpret_cast<std::uint64_t const*>(map_file(prefix + ".pri", P.n_pri, T.files));
+        P.top = reinterpret_cast<std::uint64_t const*>(map_file(prefix + ".top", P.n_top, T.files));
+        P.gra = map_file(prefix + ".gra", P.n_gra, T.files);
         if (P.n_dat % 4096) return fail("file sizes disagree");
-        if (P.W == 0) { std::size_t n_huf; P.huf = map_file(prefix + ".huf", n_huf); }
+        if (P.W == 0) { std::size_t n_huf; P.huf = map_file(prefix + ".huf", n_huf, T.files); }
         return open_parts(P, T, prefix, why, validate);
 }
 

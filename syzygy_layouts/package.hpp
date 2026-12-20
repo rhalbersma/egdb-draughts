@@ -122,6 +122,7 @@ inline std::vector<std::uint8_t> pack(std::vector<PackItem> const& items, PackSi
 struct Package {
         std::uint8_t const* base = nullptr;
         std::size_t size = 0;
+        std::vector<MappedFile> files;                          // the file that base points into (empty in an arena)
         std::vector<PackEntry> dir;
         std::vector<Table> tables;                              // one per directory entry
 };
@@ -170,12 +171,11 @@ inline bool open_package(std::uint8_t const* base, std::size_t size, Package& K,
 inline bool open_package(std::string const& path, Package& K, std::string* why = nullptr, bool validate = true)
 {
         std::size_t size;
-        std::uint8_t const* const base = map_file(path, size);
+        std::uint8_t const* const base = map_file(path, size, K.files);
         if (!open_package(base, size, K, path, why, validate)) return false;
         PackHeader h;
         std::memcpy(&h, base, sizeof h);
-        std::size_t const from = xstd::align_up(std::size_t(h.front_bytes), 4096);
-        if (from < size) ::madvise(const_cast<std::uint8_t*>(base) + from, size - from, MADV_RANDOM);
+        if (!K.files.empty()) K.files.back().advise_random(h.front_bytes);     // from the page after the front part
         return true;
 }
 

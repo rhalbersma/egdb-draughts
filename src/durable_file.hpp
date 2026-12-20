@@ -5,7 +5,8 @@
 
 #pragma once
 
-// Durable files: with mapped_file.hpp, the platform-specific code of the pipeline. The standard library can hand data
+// Durable files: with mapped_file.hpp, positional_file.hpp and process_memory.hpp, the platform-specific code of the
+// pipeline. The standard library can hand data
 // to the operating system (std::fflush) but not make it reach the disk, nor make a rename survive a power loss.
 //
 //   sync_file(f)               flush f and wait until its data is on disk (POSIX fsync, macOS F_FULLFSYNC, Windows

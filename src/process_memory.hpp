@@ -6,7 +6,7 @@
 #pragma once
 
 // The process's resident memory, now and at its peak, for the memory reports and the calibration of the memory
-// estimates.
+// estimates: with mapped_file.hpp, durable_file.hpp and positional_file.hpp, the platform-specific code of the pipeline.
 //
 //   resident_bytes()           the resident set now
 //   peak_resident_bytes()      the highest resident set since the start, or since the last reset_peak_resident()

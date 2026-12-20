@@ -5,7 +5,8 @@
 
 #pragma once
 
-// Memory mappings: with durable_file.hpp, the platform-specific code of the pipeline. Two kinds of memory:
+// Memory mappings: with durable_file.hpp, positional_file.hpp and process_memory.hpp, the platform-specific code of
+// the pipeline. Two kinds of memory:
 //
 //   MappedFile::open(path)              a file, read-only, followed by at least zero_tail bytes of zeros (a decoder
 //                                       may read a line in pieces that run a few bytes past its end)

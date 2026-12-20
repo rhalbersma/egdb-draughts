@@ -8,7 +8,8 @@
 // Durable files: with mapped_file.hpp, the platform-specific code of the pipeline. The standard library can hand data
 // to the operating system (std::fflush) but not make it reach the disk, nor make a rename survive a power loss.
 //
-//   sync_file(f)               flush f and wait until its data is on disk (POSIX fsync, Windows _commit)
+//   sync_file(f)               flush f and wait until its data is on disk (POSIX fsync, macOS F_FULLFSYNC, Windows
+//                              _commit)
 //   durable_rename(from, to)   replace `to` by `from` (also if `to` exists) and wait until the rename is on disk
 //                              (POSIX rename + fsync of the directory, Windows MoveFileExW with write-through)
 //
@@ -33,13 +34,24 @@
 #include <unistd.h>
 #endif
 
+#if !defined(_WIN32)
+// fsync, which on macOS leaves the data in the drive's cache: there F_FULLFSYNC (where the file system has it)
+inline bool full_sync(int fd)
+{
+#if defined(__APPLE__)
+        if (::fcntl(fd, F_FULLFSYNC) == 0) return true;
+#endif
+        return ::fsync(fd) == 0;
+}
+#endif
+
 inline bool sync_file(std::FILE* f)
 {
         if (std::fflush(f) != 0) return false;
 #ifdef _WIN32
         return ::_commit(::_fileno(f)) == 0;
 #else
-        return ::fsync(::fileno(f)) == 0;
+        return full_sync(::fileno(f));
 #endif
 }
 
@@ -54,7 +66,7 @@ inline bool durable_rename(std::string const& from, std::string const& to)
         if (dir.empty()) dir = ".";
         int const fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY);
         if (fd < 0) return false;
-        bool const ok = ::fsync(fd) == 0;
+        bool const ok = full_sync(fd);
         return ::close(fd) == 0 && ok;
 #endif
 }

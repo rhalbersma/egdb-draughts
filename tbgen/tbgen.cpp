@@ -3070,16 +3070,11 @@ void open_inputs(std::string const& dir, Material c);
 template<class ExecutionPolicy>
 void flatten_inputs(Material c, ExecutionPolicy const& policy);
 
-// the peak resident set from now on (Linux: clear_refs 5 resets the high-water mark)
-void reset_peak_rss() { std::ofstream("/proc/self/clear_refs") << "5"; }
+// the peak resident set from now on (Linux only: elsewhere the peak stays the peak since the start)
+void reset_peak_rss() { reset_peak_resident(); }
 
-// the resident set now, in bytes (Linux: /proc/self/statm, its second field in pages)
-std::uint64_t rss_bytes()
-{
-        std::uint64_t pages = 0, resident = 0;
-        std::ifstream("/proc/self/statm") >> pages >> resident;
-        return resident * std::uint64_t(::sysconf(_SC_PAGESIZE));
-}
+// the resident set now, in bytes
+std::uint64_t rss_bytes() { return resident_bytes(); }
 
 
 // gen of material c: its values in memory (the 8-bit sink; group files at rung 1), the materials its moves lead into

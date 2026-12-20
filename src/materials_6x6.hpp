@@ -28,10 +28,10 @@
 #include <unordered_map>
 #include <vector>
 #include "mapped_file.hpp"
+#include "process_memory.hpp"
 
 #include <fcntl.h>
 #include <sys/mman.h>
-#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -835,12 +835,7 @@ struct MemoryNeed {
 
 inline std::uint64_t to_mb(std::uint64_t bytes) { return (bytes + (std::uint64_t(1) << 20) - 1) >> 20; }
 
-inline std::uint64_t peak_rss_mb()
-{
-        rusage r{};
-        ::getrusage(RUSAGE_SELF, &r);
-        return (std::uint64_t(r.ru_maxrss) + 1023) >> 10;       // ru_maxrss in KB on Linux
-}
+inline std::uint64_t peak_rss_mb() { return to_mb(peak_resident_bytes()); }
 
 // one row of a plan: the material, its sizes, and its memory need per rung in MB (tab-separated, for the Snakefiles)
 inline void print_plan_row(Material c, MemoryNeed const& m)

@@ -32,9 +32,10 @@
 #include <array>
 #include <bit>
 #include <cstdio>
+#include <execution>
 #include <functional>
 #include <memory>
-#include <thread>
+#include <numeric>
 #include <utility>
 #include <cstdlib>
 #include <string>
@@ -880,7 +881,7 @@ inline std::vector<std::uint8_t> compress_wide(std::vector<std::uint16_t> seq, s
 
 // ---- the same pairing in parallel, in at most a byte per position
 //
-// pair_wide: the grammar and the final sequence of compress_wide, symbol for symbol, built by `threads` threads in a
+// pair_wide: the grammar and the final sequence of compress_wide, symbol for symbol, built in `threads` parts in a
 // working array of a byte per position (besides the pair tables). The batch is chosen as WidePairing chooses it, from
 // the same counts; what differs is how the counts and the sequence are kept:
 //   counts     counted once, from the terminals; after that each pass updates them where it replaced pairs, instead
@@ -1176,11 +1177,11 @@ std::vector<std::vector<Seg>> cut_parts(T const* base, std::vector<Seg> const& s
 }
 
 template<class F>
-void run_parts(int n, F const& f)                               // f(k) for k = 0 .. n - 1, part 0 on this thread
+void run_parts(int n, F const& f)                               // f(k) for k = 0 .. n - 1, side by side (std::execution::par)
 {
-        std::vector<std::jthread> th;
-        for (int k = 1; k < n; ++k) th.emplace_back([&, k] { f(k); });
-        f(0);
+        std::vector<int> parts(static_cast<std::size_t>(n));
+        std::iota(parts.begin(), parts.end(), 0);
+        std::for_each(std::execution::par, parts.begin(), parts.end(), f);
 }
 
 // one pass over T symbols: the parts through the batch, the counts settled; the segments are the parts' outputs

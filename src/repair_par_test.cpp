@@ -1,6 +1,6 @@
 // Test of src/repair_vf.hpp: pair_wide (parallel, a byte per position) against compress_wide (one thread, 16 bits):
 // the files and final sequences must be identical, for any number of threads.
-//   g++ -O2 -std=gnu++23 -march=native -Isrc src/repair_par_test.cpp -o repair_par_test
+//   g++ -O2 -std=gnu++23 -march=native -Isrc src/repair_par_test.cpp -o repair_par_test -ltbb
 //   ./repair_par_test 50000000 40 1 2 4 10             n positions, T terminals, then the thread counts to try
 #include "repair_vf.hpp"
 #include <chrono>

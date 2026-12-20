@@ -2966,63 +2966,81 @@ MemoryNeed memory_need(Material c)
 
 bool g_write_stats = false;                                     // the build option `stats`: a stats file per material
 
+// The stats of a range of slots of one side to move: the wins and the losses by plies, the draws, and the longest win
+// and loss at their first slot. The stats of two ranges combine with + in any order and grouping (the counts add, and
+// a longest is the one with more plies, the one at the smaller slot on a tie), so a parallel reduction over the blocks
+// gives exactly what one pass in slot order gives.
+struct Longest {
+        int plies = -1;                                         // -1: none
+        std::uint64_t slot = 0;
+        friend Longest longer(Longest const& a, Longest const& b)
+        {
+                if (a.plies != b.plies) return a.plies > b.plies ? a : b;
+                return a.slot <= b.slot ? a : b;
+        }
+};
+struct SideStats {
+        std::vector<std::uint64_t> win, loss;                   // by plies
+        std::uint64_t draws = 0;
+        Longest longest_win, longest_loss;
+        void add(std::uint64_t slot, std::uint16_t v)
+        {
+                if (v == 0) { ++draws; return; }                // a draw; else even is a win, odd a loss
+                auto& count = is_win(v) ? win : loss;
+                auto& longest = is_win(v) ? longest_win : longest_loss;
+                auto const n = std::size_t(plies(v));
+                if (count.size() <= n) count.resize(n + 1, 0);
+                ++count[n];
+                longest = longer(longest, Longest{ plies(v), slot });
+        }
+        friend SideStats operator+(SideStats a, SideStats const& b)
+        {
+                auto const sum = [](std::vector<std::uint64_t>& x, std::vector<std::uint64_t> const& y) {
+                        if (x.size() < y.size()) x.resize(y.size(), 0);
+                        for (std::size_t n = 0; n < y.size(); ++n) x[n] += y[n];
+                };
+                sum(a.win, b.win);
+                sum(a.loss, b.loss);
+                a.draws += b.draws;
+                a.longest_win = longer(a.longest_win, b.longest_win);
+                a.longest_loss = longer(a.longest_loss, b.longest_loss);
+                return a;
+        }
+};
+
 // The stats file (build option stats), log/gen/<name>.stats: per side to move, the
 // legal positions won and lost in every number of plies (exact), the draws, and the longest win and loss with a
-// position (as rtbgen --stats). One pass over the sink in parallel blocks, before the files are closed.
+// position (as rtbgen --stats). Per side to move, one std::transform_reduce over the blocks, before the files are closed.
 // value(side, slot): the value of every slot of both sides to move (a one-sided material: Black to move the mirror
 // images); from the values in memory at the end of a gen, or after the fact from the final files (command stats)
 template<class Value, class ExecutionPolicy>
 void write_stats(std::string const& dir, Material c, MatIndex const& mi, Value const& value, ExecutionPolicy const& policy)
 {
-        constexpr int MAXP = 4096;
-        struct Side {
-                std::vector<std::atomic<std::uint64_t>> win, loss;
-                std::atomic<std::uint64_t> draws{ 0 };
-                std::mutex mx;
-                int longest_win = -1, longest_loss = -1;
-                std::uint64_t slot_win = 0, slot_loss = 0;
-                Side() : win(MAXP), loss(MAXP) {}
-        };
-        std::array<Side, 2> st;
-        for (int side : { 0, 1 }) {
-                Side& S = st[std::size_t(side)];
-                for_blocks(policy, mi.size, [&](std::uint64_t a, std::uint64_t b) {
-                        std::vector<std::uint32_t> w, l;
-                        std::uint64_t d = 0, sw = 0, sl = 0;
-                        int lw = -1, ll = -1;
-                        for (std::uint64_t j = a; j < b; ++j) {
-                                std::uint16_t const v = value(side, j);
-                                if (v == 0) { ++d; continue; }                                  // a draw
-                                int const n = std::min(plies(v), MAXP - 1);
-                                auto& h = is_win(v) ? w : l;
-                                if (int(h.size()) <= n) h.resize(std::size_t(n) + 1, 0);
-                                ++h[std::size_t(n)];
-                                if (is_win(v) && plies(v) > lw) { lw = plies(v); sw = j; }
-                                if (is_loss(v) && plies(v) > ll) { ll = plies(v); sl = j; }
-                        }
-                        for (std::size_t n = 0; n < w.size(); ++n) if (w[n]) S.win[n].fetch_add(w[n], std::memory_order_relaxed);
-                        for (std::size_t n = 0; n < l.size(); ++n) if (l[n]) S.loss[n].fetch_add(l[n], std::memory_order_relaxed);
-                        S.draws.fetch_add(d, std::memory_order_relaxed);
-                        std::lock_guard lock(S.mx);
-                        if (lw > S.longest_win || (lw == S.longest_win && sw < S.slot_win)) { S.longest_win = lw; S.slot_win = sw; }
-                        if (ll > S.longest_loss || (ll == S.longest_loss && sl < S.slot_loss)) { S.longest_loss = ll; S.slot_loss = sl; }
+        std::vector<std::uint64_t> starts;
+        for (std::uint64_t s = 0; s < mi.size; s += block_size) starts.push_back(s);
+        auto const side_stats = [&](int side) {
+                return std::transform_reduce(policy, starts.begin(), starts.end(), SideStats{}, std::plus<>{}, [&](std::uint64_t lo) {
+                        SideStats st;
+                        for (std::uint64_t j = lo; j < std::min(mi.size, lo + block_size); ++j) st.add(j, value(side, j));
+                        return st;
                 });
-        }
+        };
+        std::array<SideStats, 2> const st{ side_stats(0), side_stats(1) };
         std::string const path = dir + "/log/gen/" + probe_name(c) + ".stats";
         std::filesystem::create_directories(std::filesystem::path(path).parent_path());
         std::ofstream f(path);
         f << "# " << probe_name(c) << " " << metric_name() << ": legal positions per side to move; plies exact\n";
         for (int side : { 0, 1 }) {
-                Side& S = st[std::size_t(side)];
+                SideStats const& S = st[std::size_t(side)];
                 char const* const tm = side == 0 ? "wtm" : "btm";
-                std::uint64_t nw = 0, nl = 0;
-                for (int n = 0; n < MAXP; ++n) { nw += S.win[std::size_t(n)]; nl += S.loss[std::size_t(n)]; }
-                f << tm << "\twins\t" << nw << "\n" << tm << "\tdraws\t" << S.draws.load() << "\n" << tm << "\tlosses\t" << nl << "\n";
-                for (int n = 0; n < MAXP; ++n) if (S.win[std::size_t(n)]) f << tm << "\twin\t" << n << "\t" << S.win[std::size_t(n)].load() << "\n";
-                for (int n = 0; n < MAXP; ++n) if (S.loss[std::size_t(n)]) f << tm << "\tloss\t" << n << "\t" << S.loss[std::size_t(n)].load() << "\n";
+                std::uint64_t const nw = std::reduce(S.win.begin(), S.win.end(), std::uint64_t(0));
+                std::uint64_t const nl = std::reduce(S.loss.begin(), S.loss.end(), std::uint64_t(0));
+                f << tm << "\twins\t" << nw << "\n" << tm << "\tdraws\t" << S.draws << "\n" << tm << "\tlosses\t" << nl << "\n";
+                for (std::size_t n = 0; n < S.win.size(); ++n) if (S.win[n]) f << tm << "\twin\t" << n << "\t" << S.win[n] << "\n";
+                for (std::size_t n = 0; n < S.loss.size(); ++n) if (S.loss[n]) f << tm << "\tloss\t" << n << "\t" << S.loss[n] << "\n";
                 Pos p;
-                if (S.longest_win >= 0) { mi.pos(S.slot_win, side, p); f << tm << "\tlongest win\t" << S.longest_win << "\t" << fen_of(p) << "\n"; }
-                if (S.longest_loss >= 0) { mi.pos(S.slot_loss, side, p); f << tm << "\tlongest loss\t" << S.longest_loss << "\t" << fen_of(p) << "\n"; }
+                if (S.longest_win.plies >= 0) { mi.pos(S.longest_win.slot, side, p); f << tm << "\tlongest win\t" << S.longest_win.plies << "\t" << fen_of(p) << "\n"; }
+                if (S.longest_loss.plies >= 0) { mi.pos(S.longest_loss.slot, side, p); f << tm << "\tlongest loss\t" << S.longest_loss.plies << "\t" << fen_of(p) << "\n"; }
         }
 }
 

@@ -94,6 +94,9 @@
 
 #include "../src/positional_file.hpp"
 
+#ifdef _MSC_VER
+#include <intrin.h>                                             // __iso_volatile_load64
+#endif
 #ifdef _WIN32
 #include <io.h>
 inline bool stdout_is_terminal() { return ::_isatty(::_fileno(stdout)) != 0; }
@@ -472,18 +475,27 @@ void solve_group_cell8(Group const& g, DepthSink<std::uint16_t>& sink, Execution
         auto const ld = [&](std::uint64_t id) { return std::atomic_ref<std::uint8_t>(cell[id]).load(std::memory_order_relaxed); };
         auto const st = [&](std::uint64_t id, std::uint8_t c) { std::atomic_ref<std::uint8_t>(cell[id]).store(c, std::memory_order_relaxed); };
         // f(q) for every cell q in [lo, hi) holding code c, 8 cells at a time: one relaxed atomic load of a 64-bit word
-        // (GCC's __atomic builtin on a may_alias word: the cells are bytes), its bytes equal to c found at once (the
-        // exact zero-byte test on word ^ c c c c c c c c), the rest of the block byte by byte. A word is read before
-        // f runs on its cells; f writes only cells that do not hold c before or after (a candidate it checks, other
-        // codes elsewhere), so the word is never stale for the test. The blocks of for_blocks start on whole words.
+        // (load_word: the cells are bytes), its bytes equal to c found at once (the exact zero-byte test on
+        // word ^ c c c c c c c c), the rest of the block byte by byte. A word is read before f runs on its cells; f
+        // writes only cells that do not hold c before or after (a candidate it checks, other codes elsewhere), so the
+        // word is never stale for the test. The blocks of for_blocks start on whole words.
+        // The word aliases the bytes: GCC and Clang must be told (their type-based alias analysis), by a may_alias type
+        // under their __atomic builtin; MSVC has no such analysis, and __iso_volatile_load64 is its relaxed atomic load
+#if defined(_MSC_VER) && !defined(__clang__)
+        auto const load_word = [&](std::uint64_t q) {
+                return std::uint64_t(__iso_volatile_load64(reinterpret_cast<__int64 const volatile*>(cell.data() + q)));
+        };
+#else
         using alias_word = std::uint64_t __attribute__((may_alias));
+        auto const load_word = [&](std::uint64_t q) { return __atomic_load_n(reinterpret_cast<alias_word const*>(cell.data() + q), __ATOMIC_RELAXED); };
+#endif
         auto const scan_eq = [&](std::uint64_t lo, std::uint64_t hi, std::uint8_t c, auto&& f) {
                 constexpr std::uint64_t ones = 0x0101010101010101ull, low7 = 0x7f7f7f7f7f7f7f7full;
                 std::uint64_t const pattern = ones * c;
                 std::uint64_t q = lo;
                 for (; q < hi && q % 8 != 0; ++q) if (ld(q) == c) f(q);
                 for (; q + 8 <= hi; q += 8) {
-                        std::uint64_t const x = __atomic_load_n(reinterpret_cast<alias_word const*>(cell.data() + q), __ATOMIC_RELAXED) ^ pattern;
+                        std::uint64_t const x = load_word(q) ^ pattern;
                         std::uint64_t m = ~(((x & low7) + low7) | x | low7);    // the high bit of every zero byte of x
                         for (; m != 0; m &= m - 1) f(q + std::uint64_t(std::countr_zero(m)) / 8);
                 }

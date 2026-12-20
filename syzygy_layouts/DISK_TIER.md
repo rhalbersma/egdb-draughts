@@ -45,8 +45,10 @@ wrong. With the weakened wake-up: none wrong either, so the test does not exerci
 - Cached data is compressed 4 KiB blocks copied into one region of anonymous memory, on 2 MiB pages where the kernel
   gives them. Not pinned pages of the mapping, not a cache of decompressed data.
 - Direct-mapped. Slot = block number modulo the number of slots (any number of slots, by a precomputed reciprocal);
-  a `u32` tag per slot says which block is there. No replacement state. More ways with a reference bit is the
-  extension if a search trace shows it is worth a point.
+  a `u32` tag per slot says which block is there. The tags are a plain `std::uint32_t` array in the same anonymous
+  memory, read and written through `std::atomic_ref` (as the builds treat their cells): zeroed pages are empty slots,
+  no `std::atomic` objects need constructing, and a single-threaded phase may clear them with `memset`. No
+  replacement state. More ways with a reference bit is the extension if a search trace shows it is worth a point.
 - The lookup keeps its three steps; the tag is read in the first.
 - A search thread never waits: a miss puts the block number on the thread's own ring and returns "not available".
   One helper reads blocks and owns every change to tags and slots.
@@ -55,7 +57,7 @@ wrong. With the weakened wake-up: none wrong either, so the test does not exerci
 
 ## The protocol for reusing a slot
 
-    tags[slot]     atomic u32: block number + 1, or 0. Written by the helper.
+    tags[slot]     u32 through std::atomic_ref: block number + 1, or 0. Written by the helper.
     epoch          atomic u64. Written by the helper.
     seen[thread]   atomic u64 on its own cache line: the epoch read when the thread's batch began; 0: idle.
 

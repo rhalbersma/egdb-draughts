@@ -276,11 +276,15 @@ rule all:
 
 
 # a job's command: its log written, and on failure a .fail file next to the log (removed first, so that only the
-# latest attempt counts); the job still fails with the command's exit status
-# (the .fail path from {log} in the shell: the rule's own values are only read when the job runs, after this loop)
-def logged(cmd):
-    return ('f={log}; f="${{f%.log}}.fail"; rm -f "$f"; s=0; ' + cmd + ' > {log} 2>&1 || s=$?; '
-            'if [ $s -ne 0 ]; then {{ date "+%Y-%m-%d %H:%M:%S"; echo "exit $s"; tail -n 5 {log}; }} > "$f"; exit $s; fi')
+# latest attempt counts); the job still fails with the command's exit status. src/run_logged.py does it, in Python, so
+# that the shell line means the same to bash and to cmd.exe (Snakemake's shell on Windows without bash): the command,
+# environment variables (env: NAME=VALUE) and a file to touch on success are plain arguments
+RUN_LOGGED = os.path.join(workflow.basedir, '..', 'src', 'run_logged.py')
+
+
+def logged(cmd, env=(), touch=''):
+    run = f'"{sys.executable}" "{RUN_LOGGED}"'.replace('{', '{{').replace('}', '}}')
+    return run + ' {log}' + ''.join(f' --env {e}' for e in env) + (f' --touch {touch}' if touch else '') + ' -- ' + cmd
 
 # one gen rule and one ver rule per material: Snakemake (8.30) accepts only constant priorities, so each material gets
 # its own rules with its claim and its critical-path priority. A ver has its gen's priority, so that it runs as soon as
@@ -305,7 +309,7 @@ for _m in MATERIALS:
             priority: PRIO[_n]
             threads: sched(_n)[0]
             params: m=args(_n), flat_mb=claim_mb(PLAN[_n], MEM) // 2       # the inputs decoded in memory: half the claim
-            shell: logged('EGDB_FULL=0 EGDB_FLAT_MB={params.flat_mb} {ENGINE} full {D} {params.m} threads={threads}')
+            shell: logged('{ENGINE} full {D} {params.m} threads={threads}', env=('EGDB_FULL=0', 'EGDB_FLAT_MB={params.flat_mb}'))
         continue
     rule:
         name: f'gen_{_n}'
@@ -327,4 +331,4 @@ for _m in MATERIALS:
             priority: PRIO[_n]
             threads: sched(_n)[0]
             params: m=args(_n), policy=sched(_n)[1]
-            shell: logged('{VER_ENGINE} {D} {params.m} {params.policy}') + '; touch {output}'
+            shell: logged('{VER_ENGINE} {D} {params.m} {params.policy}', touch='{output}')

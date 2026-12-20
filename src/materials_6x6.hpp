@@ -14,7 +14,6 @@
 
 #include <algorithm>
 #include <bit>
-#include <mutex>
 #include <chrono>
 #include <array>
 #include <atomic>
@@ -276,19 +275,6 @@ MatIndex const& mat_index(Material m)
         auto it = g_index.find(m);
         if (it == g_index.end()) it = g_index.emplace(m, MatIndex(m)).first;
         return it->second;
-}
-
-// a finished file, memory-mapped read-only (random reads) for the rest of the process
-std::uint8_t const* map_file(std::string const& path, std::size_t size)
-{
-        static std::mutex lock;
-        static std::vector<MappedFile> kept;                    // a mapping stays where it is when its owner moves
-        auto f = MappedFile::open(path);
-        if (!f) { std::cerr << f.error() << std::endl; std::exit(1); }
-        if (f->size() != size) { std::cerr << "wrong size " << path << std::endl; std::exit(1); }
-        std::lock_guard<std::mutex> const g(lock);
-        kept.push_back(std::move(*f));
-        return kept.back().data();
 }
 
 // ---------------------------------------------------------------- bit planes

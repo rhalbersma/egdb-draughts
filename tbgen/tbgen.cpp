@@ -471,19 +471,23 @@ void solve_group_cell8(Group const& g, DepthSink<std::uint16_t>& sink, Execution
         Plane p0loss(fuse ? T : 0);
         auto const ld = [&](std::uint64_t id) { return std::atomic_ref<std::uint8_t>(cell[id]).load(std::memory_order_relaxed); };
         auto const st = [&](std::uint64_t id, std::uint8_t c) { std::atomic_ref<std::uint8_t>(cell[id]).store(c, std::memory_order_relaxed); };
-        // f(q) for every cell q in [lo, hi) holding code c, 8 cells at a time: one relaxed atomic load of a 64-bit word
-        // (GCC's __atomic builtin on a may_alias word: the cells are bytes), its bytes equal to c found at once (the
-        // exact zero-byte test on word ^ c c c c c c c c), the rest of the block byte by byte. A word is read before
-        // f runs on its cells; f writes only cells that do not hold c before or after (a candidate it checks, other
-        // codes elsewhere), so the word is never stale for the test. The blocks of for_blocks start on whole words.
-        using alias_word = std::uint64_t __attribute__((may_alias));
+        // f(q) for every cell q in [lo, hi) holding code c, 8 cells at a time: a word of 8 relaxed atomic byte loads
+        // (load_word), its bytes equal to c found at once (the exact zero-byte test on word ^ c c c c c c c c), the rest
+        // of the block byte by byte. A word is read before f runs on its cells; f writes only cells that do not hold c
+        // before or after (a candidate it checks, other codes elsewhere), so the word is never stale for the test. The
+        // blocks of for_blocks start on whole words.
+        auto const load_word = [&](std::uint64_t q) {
+                std::uint64_t w = 0;
+                for (int i = 0; i < 8; ++i) w |= std::uint64_t(ld(q + std::uint64_t(i))) << (8 * i);
+                return w;
+        };
         auto const scan_eq = [&](std::uint64_t lo, std::uint64_t hi, std::uint8_t c, auto&& f) {
                 constexpr std::uint64_t ones = 0x0101010101010101ull, low7 = 0x7f7f7f7f7f7f7f7full;
                 std::uint64_t const pattern = ones * c;
                 std::uint64_t q = lo;
                 for (; q < hi && q % 8 != 0; ++q) if (ld(q) == c) f(q);
                 for (; q + 8 <= hi; q += 8) {
-                        std::uint64_t const x = __atomic_load_n(reinterpret_cast<alias_word const*>(cell.data() + q), __ATOMIC_RELAXED) ^ pattern;
+                        std::uint64_t const x = load_word(q) ^ pattern;
                         std::uint64_t m = ~(((x & low7) + low7) | x | low7);    // the high bit of every zero byte of x
                         for (; m != 0; m &= m - 1) f(q + std::uint64_t(std::countr_zero(m)) / 8);
                 }
@@ -3306,8 +3310,15 @@ bool compare_thompson86(std::string const& dir, std::string const& dir86, int n)
         for (Material const c : materials_up_to(n)) {
                 MatIndex const& mi = mat_index(c);
                 std::string const base = c.path(dir86) + "-d" + metric_name()[2];
-                std::uint8_t const* w = map_file(base + "W-wtm", mi.size);
-                std::uint8_t const* l = map_file(base + "L-btm", mi.size);
+                auto const open = [&](std::string const& path) {
+                        auto f = MappedFile::open(path);
+                        if (!f) { std::cerr << f.error() << std::endl; std::exit(1); }
+                        if (f->size() != mi.size) { std::cerr << "wrong size " << path << std::endl; std::exit(1); }
+                        return std::move(*f);
+                };
+                MappedFile const fw = open(base + "W-wtm"), fl = open(base + "L-btm");
+                std::uint8_t const* const w = fw.data();
+                std::uint8_t const* const l = fl.data();
                 for (auto const& g : loaded_groups_of(c))
                         for (std::uint64_t i = 0; i < g.P; ++i) {
                                 Pos const pw = g.pos(i, 0), pb = g.pos(i, 1);

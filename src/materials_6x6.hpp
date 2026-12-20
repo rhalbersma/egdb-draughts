@@ -28,12 +28,8 @@
 #include <unordered_map>
 #include <vector>
 #include "mapped_file.hpp"
-
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/resource.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include "positional_file.hpp"
+#include "process_memory.hpp"
 
 namespace {
 
@@ -705,8 +701,7 @@ class GroupSink final : public DepthSink<V>
         std::vector<std::uint64_t> gbase_;                              // offset of each group in the group-order files
         std::vector<char> done_;                                        // finished groups
         std::array<std::string, 2> path_;
-        std::array<int, 2> fd_{ -1, -1 };
-        std::array<V const*, 2> map_{ nullptr, nullptr };
+        std::array<ReadBackFile, 2> file_;                              // removed with the sink
         std::uint64_t total_ = 0;
         std::size_t k_ = 0;
         std::array<std::vector<V>, 2> buf_;                  // the current group, both sides to move
@@ -720,24 +715,11 @@ public:
                         gbase_.push_back(total_);
                         total_ += groups[k].P;
                 }
-                for (int side : { 0, 1 }) {     // one file per side, in group order, sized up front, mapped once read-only
+                for (int side : { 0, 1 }) {     // one file per side, in group order, sized up front, read through memory
                         path_[std::size_t(side)] = dir + "/" + c.tree() + "tmp-" + c.stem() + "-" + metric_name() + (side == 0 ? "-wtm" : "-btm");
-                        int const fd = ::open(path_[std::size_t(side)].c_str(), O_RDWR | O_CREAT | O_TRUNC, 0644);
-                        if (fd < 0 || ::ftruncate(fd, off_t(total_ * sizeof(V))) != 0) { std::cerr << "cannot create " << path_[std::size_t(side)] << std::endl; std::exit(1); }
-                        fd_[std::size_t(side)] = fd;
-                        if (total_ == 0) continue;
-                        void* m = ::mmap(nullptr, total_ * sizeof(V), PROT_READ, MAP_SHARED, fd, 0);
-                        if (m == MAP_FAILED) { std::cerr << "mmap failed " << path_[std::size_t(side)] << std::endl; std::exit(1); }
-                        map_[std::size_t(side)] = static_cast<V const*>(m);
-                }
-        }
-
-        ~GroupSink() override
-        {
-                for (int side : { 0, 1 }) {
-                        if (map_[std::size_t(side)]) ::munmap(const_cast<V*>(map_[std::size_t(side)]), total_ * sizeof(V));
-                        if (fd_[std::size_t(side)] >= 0) ::close(fd_[std::size_t(side)]);
-                        std::filesystem::remove(path_[std::size_t(side)]);
+                        auto f = ReadBackFile::create(path_[std::size_t(side)], total_ * sizeof(V));
+                        if (!f) { std::cerr << f.error() << std::endl; std::exit(1); }
+                        file_[std::size_t(side)] = std::move(*f);
                 }
         }
 
@@ -755,12 +737,9 @@ public:
         {
                 for (int side : { 0, 1 }) {
                         auto const& b = buf_[std::size_t(side)];
-                        auto const* bytes = reinterpret_cast<char const*>(b.data());
-                        std::uint64_t const size = b.size() * sizeof(V);
-                        for (std::uint64_t done = 0; done < size;) {
-                                ssize_t const n = ::pwrite(fd_[std::size_t(side)], bytes + done, size - done, off_t(gbase_[k_] * sizeof(V) + done));
-                                if (n <= 0) { std::cerr << "write failed " << path_[std::size_t(side)] << std::endl; std::exit(1); }
-                                done += std::uint64_t(n);
+                        if (!file_[std::size_t(side)].write_at(b.data(), b.size() * sizeof(V), gbase_[k_] * sizeof(V))) {
+                                std::cerr << "write failed " << path_[std::size_t(side)] << std::endl;
+                                std::exit(1);
                         }
                         std::vector<V>().swap(buf_[std::size_t(side)]);
                 }
@@ -771,7 +750,7 @@ public:
         {
                 std::size_t const k = find_(groups_, p);
                 if (k >= groups_.size() || !done_[k]) return 0;
-                return map_[std::size_t(side)][gbase_[k] + groups_[k].index(p)];
+                return reinterpret_cast<V const*>(file_[std::size_t(side)].data())[gbase_[k] + groups_[k].index(p)];
         }
 
         V at(int side, std::uint64_t slot) const override  // un-rank the slot, then read its group
@@ -835,12 +814,7 @@ struct MemoryNeed {
 
 inline std::uint64_t to_mb(std::uint64_t bytes) { return (bytes + (std::uint64_t(1) << 20) - 1) >> 20; }
 
-inline std::uint64_t peak_rss_mb()
-{
-        rusage r{};
-        ::getrusage(RUSAGE_SELF, &r);
-        return (std::uint64_t(r.ru_maxrss) + 1023) >> 10;       // ru_maxrss in KB on Linux
-}
+inline std::uint64_t peak_rss_mb() { return to_mb(peak_resident_bytes()); }
 
 // one row of a plan: the material, its sizes, and its memory need per rung in MB (tab-separated, for the Snakefiles)
 inline void print_plan_row(Material c, MemoryNeed const& m)

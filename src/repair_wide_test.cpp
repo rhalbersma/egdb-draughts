@@ -8,8 +8,8 @@
 #include <chrono>
 #include <cstdio>
 #include <random>
-#include <sys/resource.h>
-static long rss_mb() { rusage u; getrusage(RUSAGE_SELF, &u); return u.ru_maxrss / 1024; }
+#include "process_memory.hpp"
+static long rss_mb() { return long(peak_resident_bytes() >> 20); }
 int main(int argc, char** argv)
 {
         std::uint64_t const n = argc > 1 ? std::stoull(argv[1]) : 50000000;

@@ -92,8 +92,15 @@
 
 #include "../src/materials_6x6.hpp"
 
-#include <fcntl.h>
+#include "../src/positional_file.hpp"
+
+#ifdef _WIN32
+#include <io.h>
+inline bool stdout_is_terminal() { return ::_isatty(::_fileno(stdout)) != 0; }
+#else
 #include <unistd.h>
+inline bool stdout_is_terminal() { return ::isatty(STDOUT_FILENO) != 0; }
+#endif
 #include <atomic>
 #include <cstdio>
 #include <ctime>
@@ -1690,25 +1697,22 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
 
         // the reductions: a new base behind the ply; the depths below it go to a snapshot (their codes, zstd per block)
         // and become WON or LOST; the others are re-encoded; the LATER ones are re-evaluated from their exits
-        // A snapshot's chunks go to a scratch file (in EGDB_SCRATCH, else the store; unlinked at once, so it disappears
-        // with the process), only their places stay in memory: the memory does not grow with the number of reductions
+        // A snapshot's chunks go to a scratch file (in EGDB_SCRATCH, else the store; PositionalFile::scratch, so it
+        // disappears with the process), only their places stay in memory: the memory does not grow with the number of
+        // reductions
         struct Chunk { std::uint64_t off = 0; std::uint32_t len = 0; };
         struct Snapshot { int base; std::vector<Chunk> chunk; };
         std::vector<Snapshot> snaps;
-        int snap_fd = -1;
+        PositionalFile snap;
         std::atomic<std::uint64_t> snap_end{ 0 };
-        struct CloseFd { int& fd; ~CloseFd() { if (fd >= 0) ::close(fd); } } const close_snap{ snap_fd };
         double t_reduce = 0;
         auto const reduce = [&](int nb) {
                 auto const tr = std::chrono::steady_clock::now();
                 Snapshot sn{ base, std::vector<Chunk>(2 * NB) };
-                if (snap_fd < 0) {
-                        static std::atomic<int> serial{ 0 };
-                        std::string const path = (std::getenv("EGDB_SCRATCH") ? std::string(std::getenv("EGDB_SCRATCH")) : g_dir) + "/snapshots-"
-                                               + std::to_string(::getpid()) + "-" + std::to_string(serial.fetch_add(1)) + ".snap";
-                        snap_fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_EXCL, 0600);
-                        if (snap_fd < 0) { std::cerr << "cannot create " << path << std::endl; std::exit(1); }
-                        ::unlink(path.c_str());
+                if (!snap) {
+                        auto f = PositionalFile::scratch(std::getenv("EGDB_SCRATCH") ? std::string(std::getenv("EGDB_SCRATCH")) : g_dir, "snapshots");
+                        if (!f) { std::cerr << f.error() << std::endl; std::exit(1); }
+                        snap = std::move(*f);
                 }
                 int const old = base;
                 eng::Codec const Zc = Z;
@@ -1741,7 +1745,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 char buf[ZSTD_COMPRESSBOUND(block_size)];
                                 z.len = std::uint32_t(ZSTD_compress(buf, sizeof buf, stage.data(), hi - lo, 1));
                                 z.off = snap_end.fetch_add(z.len, std::memory_order_relaxed);
-                                if (::pwrite(snap_fd, buf, z.len, off_t(z.off)) != ssize_t(z.len)) { std::cerr << "snapshot: write failed (scratch space?)" << std::endl; std::exit(1); }
+                                if (!snap.write_at(buf, z.len, z.off)) { std::cerr << "snapshot: write failed (scratch space?)" << std::endl; std::exit(1); }
                                 snap_bytes.fetch_add(z.len, std::memory_order_relaxed);
                         });
                 base = nb;
@@ -1884,7 +1888,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 if (z.len == 0) continue;
                                 std::array<std::uint8_t, block_size> stage{};
                                 char buf[ZSTD_COMPRESSBOUND(block_size)];
-                                if (::pread(snap_fd, buf, z.len, off_t(z.off)) != ssize_t(z.len)) { std::cerr << "snapshot: read failed" << std::endl; std::exit(1); }
+                                if (!snap.read_at(buf, z.len, z.off)) { std::cerr << "snapshot: read failed" << std::endl; std::exit(1); }
                                 std::size_t const r = ZSTD_decompress(stage.data(), hi - lo, buf, z.len);
                                 if (ZSTD_isError(r)) { std::cerr << "zstd: " << ZSTD_getErrorName(r) << std::endl; std::abort(); }
                                 for (std::uint64_t j = 0; j < hi - lo; ++j) {
@@ -3070,16 +3074,11 @@ void open_inputs(std::string const& dir, Material c);
 template<class ExecutionPolicy>
 void flatten_inputs(Material c, ExecutionPolicy const& policy);
 
-// the peak resident set from now on (Linux: clear_refs 5 resets the high-water mark)
-void reset_peak_rss() { std::ofstream("/proc/self/clear_refs") << "5"; }
+// the peak resident set from now on (Linux only: elsewhere the peak stays the peak since the start)
+void reset_peak_rss() { reset_peak_resident(); }
 
-// the resident set now, in bytes (Linux: /proc/self/statm, its second field in pages)
-std::uint64_t rss_bytes()
-{
-        std::uint64_t pages = 0, resident = 0;
-        std::ifstream("/proc/self/statm") >> pages >> resident;
-        return resident * std::uint64_t(::sysconf(_SC_PAGESIZE));
-}
+// the resident set now, in bytes
+std::uint64_t rss_bytes() { return resident_bytes(); }
 
 
 // gen of material c: its values in memory (the 8-bit sink; group files at rung 1), the materials its moves lead into
@@ -3229,7 +3228,7 @@ void print_plan(std::vector<Material> const& mats)
                 total += std::uint64_t(sides(c)) * mat_index(c).size;
                 n_one += one_sided(c);
         }
-        bool const tty = isatty(STDOUT_FILENO);
+        bool const tty = stdout_is_terminal();
         auto const num = [&](std::uint64_t n) { return tty ? thousands(n) : std::to_string(n); };
         if (!tty) {
                 std::cout << '#' << head[0];

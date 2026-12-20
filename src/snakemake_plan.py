@@ -20,21 +20,39 @@ Each engine reports, per material, its sizes and the memory a build needs at eac
 """
 
 import functools
+import os
 import subprocess
+import sys
 
 
 def memory_budget_mb(workflow, config):
     if 'mem_mb' in workflow.global_resources:
         v = workflow.global_resources['mem_mb']
         return int(getattr(v, 'value', v))                 # Snakemake 9 wraps a resource in an object
-    with open('/proc/meminfo') as f:
-        total_mb = next(int(line.split()[1]) for line in f if line.startswith('MemTotal:')) // 1024
+    total_mb = physical_memory_mb()
     if 'memory' in config:                                 # MiB, or 512M, 44G, 1T; 0: no budget (the whole memory)
         mb = parse_memory_mb(config['memory'])
         return mb if mb > 0 else total_mb
     if 'mem_mb' in config:
         return int(config['mem_mb'])
     return int(total_mb * 0.75)
+
+
+def physical_memory_mb():
+    """the physical memory in MiB: sysconf on Linux and macOS, GlobalMemoryStatusEx on Windows"""
+    if sys.platform == 'win32':
+        import ctypes
+
+        class MemoryStatus(ctypes.Structure):
+            _fields_ = [('length', ctypes.c_ulong), ('load', ctypes.c_ulong)] + \
+                       [(k, ctypes.c_ulonglong) for k in ('total_phys', 'avail_phys', 'total_page_file', 'avail_page_file',
+                                                          'total_virtual', 'avail_virtual', 'avail_extended_virtual')]
+        m = MemoryStatus()
+        m.length = ctypes.sizeof(m)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+            raise OSError('GlobalMemoryStatusEx failed: give config memory=...')
+        return m.total_phys // 2**20
+    return os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') // 2**20
 
 
 def parse_memory_mb(v):

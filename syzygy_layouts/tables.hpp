@@ -20,8 +20,13 @@
 
 #include "layout.hpp"
 #include <xstd/ints/memory.hpp>      // align_up
+#include "../src/crc32c.hpp"
 #include "../src/mapped_file.hpp"
+#if defined(__AVX2__) || defined(__BMI2__)
 #include <immintrin.h>
+#elif defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <array>
@@ -131,13 +136,27 @@ struct Source {
 
 // ---- files
 
-inline std::uint32_t crc32c(std::uint8_t const* p, std::size_t n, std::uint32_t crc = 0)
+inline std::uint32_t crc32c(std::uint8_t const* p, std::size_t n, std::uint32_t crc = 0) { return ::crc32c(crc, p, n); }
+
+// a hint to fetch the cache line of p
+inline void prefetch_line(void const* p) noexcept
 {
-        std::uint64_t c = ~crc & 0xffffffffu;
-        std::size_t i = 0;
-        for (; i + 8 <= n; i += 8) { std::uint64_t x; std::memcpy(&x, p + i, 8); c = _mm_crc32_u64(c, x); }
-        for (; i < n; ++i) c = _mm_crc32_u8(std::uint32_t(c), p[i]);
-        return ~std::uint32_t(c);
+#if defined(__GNUC__) || defined(__clang__)
+        __builtin_prefetch(p, 0, 3);
+#elif defined(_M_X64) || defined(_M_IX86)
+        _mm_prefetch(static_cast<char const*>(p), _MM_HINT_T0);
+#endif
+}
+
+// the bit of the r-th one (from 1) of z, which has at least r ones
+inline unsigned select_one(std::uint64_t z, std::uint32_t r) noexcept
+{
+#if defined(__BMI2__)
+        return unsigned(_tzcnt_u64(_pdep_u64(std::uint64_t(1) << (r - 1), z)));
+#else
+        for (; r > 1; --r) z &= z - 1;
+        return unsigned(std::countr_zero(z));
+#endif
 }
 
 inline void write_file(std::string const& path, void const* p, std::size_t n)
@@ -276,7 +295,8 @@ inline std::uint8_t const* find_page(Table const& T, std::size_t x, std::uint32_
 inline std::size_t line_counts16(std::uint8_t const* page, std::uint32_t& t)
 {
         std::size_t g = 0;
-        for (;; g += 8) {
+#if defined(__AVX2__)
+        for (;; g += 8) {                                       // 8 lines at a time, then the line
                 __m256i const v = _mm256_add_epi32(_mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<__m128i const*>(page + 2 * g))), _mm256_set1_epi32(1));
                 __m128i s = _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
                 s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0x4e));
@@ -285,6 +305,7 @@ inline std::size_t line_counts16(std::uint8_t const* page, std::uint32_t& t)
                 if (t < sum) break;
                 t -= sum;
         }
+#endif
         for (;; ++g) {
                 std::uint16_t c;
                 std::memcpy(&c, page + 2 * g, 2);
@@ -307,14 +328,22 @@ inline std::size_t line_counts24(std::uint8_t const* page, std::uint32_t& t)
 // totals32: 60 running totals and 4 meta slots
 inline std::size_t line_totals32(std::uint8_t const* page, std::uint32_t& t)
 {
+        unsigned not_above = 0;                                 // the totals not above t (compared as signed, as AVX2 does)
+#if defined(__AVX2__)
         __m256i const r = _mm256_set1_epi32(int(t));
-        unsigned not_above = 0;
         for (unsigned k = 0; k < 8; ++k) {
                 __m256i const h = _mm256_loadu_si256(reinterpret_cast<__m256i const*>(page + 32 * k));
                 unsigned m = unsigned(_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(h, r))));
                 if (k == 7) m |= 0xf0;                          // the meta slots
                 not_above += unsigned(std::popcount(~m & 0xffu));
         }
+#else
+        for (unsigned k = 0; k < 60; ++k) {                     // not the 4 meta slots
+                std::int32_t h;
+                std::memcpy(&h, page + 4 * k, 4);
+                not_above += h <= std::int32_t(t);
+        }
+#endif
         std::size_t const j = not_above - 1;
         std::uint32_t before;
         std::memcpy(&before, page + 4 * j, 4);
@@ -338,7 +367,7 @@ inline std::size_t line_eliasfano(std::uint8_t const* page, std::uint32_t& t, st
                 std::uint64_t z = ~word(0);
                 std::uint32_t r = hi;
                 for (std::uint32_t c; (c = std::uint32_t(std::popcount(z))) < r; z = ~word(++w)) r -= c;
-                start = w * 64 + std::size_t(_tzcnt_u64(_pdep_u64(std::uint64_t(1) << (r - 1), z))) + 1;
+                start = w * 64 + std::size_t(select_one(z, r)) + 1;
         }
         std::size_t i = start - hi, bit = start;                // the lines before the bucket
         std::uint32_t high = hi;
@@ -357,9 +386,24 @@ inline std::size_t line_eliasfano(std::uint8_t const* page, std::uint32_t& t, st
 }
 
 // the symbol holding position rel of a line of W-bit codes (code k at bit W k); rel becomes the position in the symbol
+template<int W>
+inline unsigned code_at(std::uint8_t const* c, unsigned k)
+{
+        std::uint16_t w;
+        std::memcpy(&w, c + std::size_t(W) * k / 8, 2);
+        return unsigned(w >> (W * k % 8)) & ((1u << W) - 1);
+}
+
 template<int W, std::size_t CODES>
 inline unsigned code_in_line(std::uint32_t const* len, std::uint8_t const* c, std::uint32_t& rel)
 {
+#if !defined(__AVX2__)
+        for (unsigned k = 0;; ++k) {                            // a code at a time
+                unsigned const s = code_at<W>(c, k);
+                if (rel < len[s]) return s;
+                rel -= len[s];
+        }
+#else
         // 8 codes are W bytes: 4 per half, each taken from the two bytes it lies in and shifted down
         __m256i const pick = W == 12 ? _mm256_setr_epi8(0, 1, -1, -1, 1, 2, -1, -1, 3, 4, -1, -1, 4, 5, -1, -1, 0, 1, -1, -1, 1, 2, -1, -1, 3, 4, -1, -1, 4, 5, -1, -1)
                                      : _mm256_setr_epi8(0, 1, -1, -1, 1, 2, -1, -1, 2, 3, -1, -1, 3, 4, -1, -1, 0, 1, -1, -1, 1, 2, -1, -1, 2, 3, -1, -1, 3, 4, -1, -1);
@@ -388,12 +432,21 @@ inline unsigned code_in_line(std::uint32_t const* len, std::uint8_t const* c, st
                 }
                 rel -= t[7];
         }
+#endif
 }
 
 // form f: the same over the length array with tags; `entry` becomes the symbol's whole entry
 template<int W, std::size_t CODES>
 inline unsigned code_in_line_tagged(std::uint32_t const* lenf, std::uint8_t const* c, std::uint32_t& rel, std::uint32_t& entry)
 {
+#if !defined(__AVX2__)
+        for (unsigned k = 0;; ++k) {
+                unsigned const s = code_at<W>(c, k);
+                std::uint32_t const n = lenf[s] & ((std::uint32_t(1) << 19) - 1);
+                if (rel < n) { entry = lenf[s]; return s; }
+                rel -= n;
+        }
+#else
         __m256i const pick = W == 12 ? _mm256_setr_epi8(0, 1, -1, -1, 1, 2, -1, -1, 3, 4, -1, -1, 4, 5, -1, -1, 0, 1, -1, -1, 1, 2, -1, -1, 3, 4, -1, -1, 4, 5, -1, -1)
                                      : _mm256_setr_epi8(0, 1, -1, -1, 1, 2, -1, -1, 2, 3, -1, -1, 3, 4, -1, -1, 0, 1, -1, -1, 1, 2, -1, -1, 2, 3, -1, -1, 3, 4, -1, -1);
         __m256i const shift = W == 12 ? _mm256_setr_epi32(0, 4, 0, 4, 0, 4, 0, 4) : _mm256_setr_epi32(0, 2, 4, 6, 0, 2, 4, 6);
@@ -425,6 +478,7 @@ inline unsigned code_in_line_tagged(std::uint32_t const* lenf, std::uint8_t cons
                 }
                 rel -= t[7];
         }
+#endif
 }
 
 // ---- the scan of a line of W-bit codes in other forms, for measurement (SL_SCAN=a|b|c|d|e|f|stats; default a, the
@@ -434,6 +488,8 @@ inline unsigned code_in_line_tagged(std::uint32_t const* lenf, std::uint8_t cons
 //   d   plain loads, one code at a time, stopping at the symbol
 //   e   as a with the lengths in 16 bits, two per word (half the table)
 //   f   as d with the lengths in 16 bits
+// Without AVX2, b, c and e are a.
+#if defined(__AVX2__)
 template<int W, std::size_t CODES>
 inline __m256i unpack8(std::uint8_t const* c, unsigned g)
 {
@@ -501,14 +557,7 @@ inline unsigned scan_c(std::uint32_t const* len, std::uint8_t const* c, std::uin
         unsigned const above = unsigned(_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(sums, _mm256_set1_epi32(int(rel))))));
         return pick_lane(idx[i], sums, above, rel);
 }
-
-template<int W>
-inline unsigned code_at(std::uint8_t const* c, unsigned k)
-{
-        std::uint16_t w;
-        std::memcpy(&w, c + std::size_t(W) * k / 8, 2);
-        return unsigned(w >> (W * k % 8)) & ((1u << W) - 1);
-}
+#endif
 
 template<int W, std::size_t CODES>
 inline unsigned scan_d(std::uint32_t const* len, std::uint8_t const* c, std::uint32_t& rel)
@@ -521,6 +570,7 @@ inline unsigned scan_d(std::uint32_t const* len, std::uint8_t const* c, std::uin
         }
 }
 
+#if defined(__AVX2__)
 template<int W, std::size_t CODES>
 inline unsigned scan_e(std::uint32_t const* packed, std::uint8_t const* c, std::uint32_t& rel)
 {
@@ -535,6 +585,7 @@ inline unsigned scan_e(std::uint32_t const* packed, std::uint8_t const* c, std::
                 rel -= std::uint32_t(_mm256_extract_epi32(sums, 7));
         }
 }
+#endif
 
 template<int W, std::size_t CODES>
 inline unsigned scan_f(std::uint16_t const* len16, std::uint8_t const* c, std::uint32_t& rel)
@@ -574,10 +625,12 @@ template<int W, std::size_t CODES>
 inline unsigned scan_line(Table const& T, std::uint8_t const* c, std::uint32_t& rel)
 {
         switch (scan_mode()) {
+#if defined(__AVX2__)
         case 'b': return scan_b<W, CODES>(T.len, c, rel);
         case 'c': return scan_c<W, CODES>(T.len, c, rel);
-        case 'd': return scan_d<W, CODES>(T.len, c, rel);
         case 'e': if (T.short_lengths) return scan_e<W, CODES>(T.len16p.data(), c, rel); break;
+#endif
+        case 'd': return scan_d<W, CODES>(T.len, c, rel);
         case 'f': if (T.short_lengths) return scan_f<W, CODES>(T.len16.data(), c, rel); break;
         case 's': {
                 for (unsigned k = 0;; ++k) {
@@ -596,7 +649,7 @@ inline unsigned huff_in_line(Table const& T, std::uint8_t const* ptr, std::uint3
 {
         std::uint64_t code;
         std::memcpy(&code, ptr, 8);
-        code = __builtin_bswap64(code);
+        code = std::byteswap(code);
         ptr += 8;
         unsigned bit_cnt = 0;
         for (;;) {
@@ -613,7 +666,7 @@ inline unsigned huff_in_line(Table const& T, std::uint8_t const* ptr, std::uint3
                         std::uint32_t x;
                         std::memcpy(&x, ptr, 4);
                         ptr += 4;
-                        code |= std::uint64_t(__builtin_bswap32(x)) << bit_cnt;
+                        code |= std::uint64_t(std::byteswap(x)) << bit_cnt;
                 }
         }
 }
@@ -839,7 +892,7 @@ template<class L>
 void prep_step(Table const& T, std::uint64_t x, Token& k)
 {
         k.page = find_page(T, x, k.t);
-        for (std::size_t h = 0; h < L::HDR_LINES; ++h) _mm_prefetch(reinterpret_cast<char const*>(k.page + 64 * h), _MM_HINT_T0);
+        for (std::size_t h = 0; h < L::HDR_LINES; ++h) prefetch_line(k.page + 64 * h);
 }
 
 template<class L>
@@ -848,7 +901,7 @@ void locate_step(Table const&, Token& k)
         std::size_t hdr = L::HDR_LINES;
         std::size_t const j = L::H == Header::counts16 ? line_counts16(k.page, k.t) : L::H == Header::counts24 ? line_counts24(k.page, k.t) : L::H == Header::totals32 ? line_totals32(k.page, k.t) : line_eliasfano(k.page, k.t, hdr);
         k.line = k.page + (hdr + j) * L::C;
-        _mm_prefetch(reinterpret_cast<char const*>(k.line), _MM_HINT_T0);
+        prefetch_line(k.line);
 }
 
 template<class L>

@@ -22,17 +22,16 @@
 // A lookup: the block by a binary search over start; the mini-block by comparing the counts; the codeword by adding
 // lengths over at most 64 bytes; the value at once if the symbol is a run of one value, else by descending the rules.
 
-#if defined(__AVX2__)
+#if defined(__AVX2__) || defined(__BMI2__)
 #include <immintrin.h>
 #endif
-#include <fcntl.h>
-#include <unistd.h>
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdio>
 #include <execution>
 #include <functional>
+#include <iostream>
 #include <memory>
 #include <numeric>
 #include <utility>
@@ -42,6 +41,7 @@
 #include <cstring>
 #include <vector>
 #include "mapped_file.hpp"
+#include "positional_file.hpp"
 
 namespace rpvf {
 
@@ -237,16 +237,16 @@ inline std::vector<std::uint8_t> compress(Source const& source, std::uint64_t po
         source([&](std::uint8_t const* d, std::size_t n) { for (std::size_t i = 0; i < n; ++i) pc.put(d[i]); });
         // One temporary file. The first round writes it from the source; every later round rewrites it in place: a
         // round never lengthens the sequence, so the write position never passes the read position
-        int fd = -1;
+        PositionalFile file;
         std::uint64_t flen = 0;                                 // symbols in the file
         auto const read_current = [&](Feed const& feed) {
-                if (fd < 0) { source(feed); return; }
+                if (!file) { source(feed); return; }
                 std::vector<std::uint8_t> buf(1 << 20);
                 for (std::uint64_t r = 0; r < flen;) {
-                        ssize_t const n = ::pread(fd, buf.data(), std::size_t(std::min<std::uint64_t>(buf.size(), flen - r)), off_t(r));
-                        if (n <= 0) break;
-                        r += std::uint64_t(n);
-                        feed(buf.data(), std::size_t(n));
+                        std::size_t const want = std::size_t(std::min<std::uint64_t>(buf.size(), flen - r));
+                        if (!file.read_at(buf.data(), want, r)) { std::perror("repair: read"); std::exit(1); }
+                        r += want;
+                        feed(buf.data(), want);
                 }
         };
         while (pc.n > ram_symbols && G.nsym < 256) {            // a round on disk
@@ -267,13 +267,18 @@ inline std::vector<std::uint8_t> compress(Source const& source, std::uint64_t po
                         ++chosen;
                 }
                 if (chosen == 0) break;
-                bool const first = fd < 0;
-                int const out = first ? ::open(tmp.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0644) : fd;
+                PositionalFile out;
+                if (!file) {
+                        auto f = PositionalFile::create(tmp);
+                        if (!f) { std::cerr << "repair: " << f.error() << std::endl; std::exit(1); }
+                        out = std::move(*f);
+                }
+                PositionalFile const& to = file ? file : out;
                 std::uint64_t woff = 0;
                 std::vector<std::uint8_t> obuf; obuf.reserve(1 << 20);
                 PairCounter next;
                 auto const flush = [&] {
-                        if (::pwrite(out, obuf.data(), obuf.size(), off_t(woff)) != ssize_t(obuf.size())) { std::perror("repair: write"); std::exit(1); }
+                        if (!to.write_at(obuf.data(), obuf.size(), woff)) { std::perror("repair: write"); std::exit(1); }
                         woff += obuf.size(); st.disk_bytes += obuf.size(); obuf.clear();
                 };
                 auto const emit = [&](std::uint8_t x) {         // everything emitted so far was read before: woff stays behind the reader
@@ -292,9 +297,9 @@ inline std::vector<std::uint8_t> compress(Source const& source, std::uint64_t po
                 });
                 if (held >= 0) emit(std::uint8_t(held));
                 flush();
-                fd = out;
+                if (!file) file = std::move(out);
                 flen = woff;
-                if (::ftruncate(fd, off_t(flen)) != 0) { std::perror("repair: truncate"); std::exit(1); }
+                if (!file.resize(flen)) { std::perror("repair: truncate"); std::exit(1); }
                 pc = std::move(next);
                 ++st.disk_rounds;
         }
@@ -302,7 +307,7 @@ inline std::vector<std::uint8_t> compress(Source const& source, std::uint64_t po
         std::vector<std::uint8_t> seq;
         seq.reserve(pc.n);
         read_current([&](std::uint8_t const* d, std::size_t n) { seq.insert(seq.end(), d, d + n); });
-        if (fd >= 0) { ::close(fd); std::remove(tmp.c_str()); }
+        if (file) { file = PositionalFile(); std::remove(tmp.c_str()); }
         st.ram_symbols_at_switch = seq.size();
         std::vector<std::uint32_t> count(65536);
         while (G.nsym < 256) {
@@ -807,15 +812,14 @@ inline std::vector<std::uint8_t> compress_wide_source(Source16 const& source, st
 {
         WidePairing P(terminals, maxlen, min_count, max_symbols);
         WideStats st;
-        int fd = -1;
+        PositionalFile file;
         std::uint64_t flen = 0;                                 // symbols in the file
         auto const read_current = [&](Feed16 const& feed) {
-                if (fd < 0) { source(feed); return; }
+                if (!file) { source(feed); return; }
                 std::vector<std::uint16_t> buf(1 << 19);
                 for (std::uint64_t r = 0; r < flen;) {
                         std::size_t const want = std::size_t(std::min<std::uint64_t>(buf.size(), flen - r));
-                        ssize_t const n = ::pread(fd, buf.data(), 2 * want, off_t(2 * r));
-                        if (n != ssize_t(2 * want)) { std::perror("repair: read"); std::exit(1); }
+                        if (!file.read_at(buf.data(), 2 * want, 2 * r)) { std::perror("repair: read"); std::exit(1); }
                         r += want;
                         feed(buf.data(), want);
                 }
@@ -826,13 +830,17 @@ inline std::vector<std::uint8_t> compress_wide_source(Source16 const& source, st
                 P.count_start();
                 read_current([&](std::uint16_t const* d, std::size_t n) { for (std::size_t i = 0; i < n; ++i) P.count_put(d[i]); });
                 if (!P.choose()) { more = false; break; }
-                bool const first = fd < 0;
-                int const out = first ? ::open(tmp.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0644) : fd;
-                if (out < 0) { std::perror(tmp.c_str()); std::exit(1); }
+                PositionalFile out;
+                if (!file) {
+                        auto f = PositionalFile::create(tmp);
+                        if (!f) { std::cerr << "repair: " << f.error() << std::endl; std::exit(1); }
+                        out = std::move(*f);
+                }
+                PositionalFile const& to = file ? file : out;
                 std::uint64_t woff = 0;                         // in symbols; everything written was read before
                 std::vector<std::uint16_t> obuf; obuf.reserve(1 << 19);
                 auto const flush = [&] {
-                        if (::pwrite(out, obuf.data(), 2 * obuf.size(), off_t(2 * woff)) != ssize_t(2 * obuf.size())) { std::perror("repair: write"); std::exit(1); }
+                        if (!to.write_at(obuf.data(), 2 * obuf.size(), 2 * woff)) { std::perror("repair: write"); std::exit(1); }
                         woff += obuf.size(); st.disk_bytes += 2 * obuf.size(); obuf.clear();
                 };
                 auto const emit = [&](std::uint16_t x) { obuf.push_back(x); if (obuf.size() == obuf.capacity()) flush(); };
@@ -847,9 +855,9 @@ inline std::vector<std::uint8_t> compress_wide_source(Source16 const& source, st
                 });
                 if (held >= 0) emit(std::uint16_t(held));
                 flush();
-                fd = out;
+                if (!file) file = std::move(out);
                 flen = len = woff;
-                if (::ftruncate(fd, off_t(2 * flen)) != 0) { std::perror("repair: truncate"); std::exit(1); }
+                if (!file.resize(2 * flen)) { std::perror("repair: truncate"); std::exit(1); }
                 P.done_pass();
                 ++st.disk_passes;
         }
@@ -857,7 +865,7 @@ inline std::vector<std::uint8_t> compress_wide_source(Source16 const& source, st
         std::vector<std::uint16_t> seq;
         seq.reserve(len);
         read_current([&](std::uint16_t const* d, std::size_t n) { seq.insert(seq.end(), d, d + n); });
-        if (fd >= 0) { ::close(fd); std::remove(tmp.c_str()); }
+        if (file) { file = PositionalFile(); std::remove(tmp.c_str()); }
         st.symbols_at_switch = seq.size();
         while (more && !P.full() && P.pass_in_memory(seq)) {}
         if (stats) *stats = st;
@@ -1483,7 +1491,7 @@ inline std::uint16_t lookup(Syz const& f, std::uint64_t p)
         if (lit < 0) while (lit < 0) lit += std::int64_t(f.sizes[--block]) + 1;
         else while (lit > std::int64_t(f.sizes[block])) lit -= std::int64_t(f.sizes[block++]) + 1;
         std::uint8_t const* ptr = f.data + (std::uint64_t(block) << f.block_bits);
-        std::uint64_t code; std::memcpy(&code, ptr, 8); code = __builtin_bswap64(code); ptr += 8;
+        std::uint64_t code; std::memcpy(&code, ptr, 8); code = std::byteswap(code); ptr += 8;
         std::uint64_t const* const base = f.base;
         unsigned sym, bit_cnt = 0;
         for (;;) {
@@ -1497,7 +1505,7 @@ inline std::uint16_t lookup(Syz const& f, std::uint64_t p)
                 if (bit_cnt >= 32) {
                         bit_cnt -= 32;
                         std::uint32_t t; std::memcpy(&t, ptr, 4); ptr += 4;
-                        code |= std::uint64_t(__builtin_bswap32(t)) << bit_cnt;
+                        code |= std::uint64_t(std::byteswap(t)) << bit_cnt;
                 }
         }
         while (f.symlen[sym] != 0) {
@@ -1604,7 +1612,7 @@ inline std::uint16_t lookup(Huff const& f, std::uint64_t p)
         std::uint64_t i;
         std::uint32_t rel = std::uint32_t(p - locate(f, p, i));
         std::uint8_t const* ptr = f.data + i * MINI;
-        std::uint64_t code; std::memcpy(&code, ptr, 8); code = __builtin_bswap64(code); ptr += 8;
+        std::uint64_t code; std::memcpy(&code, ptr, 8); code = std::byteswap(code); ptr += 8;
         unsigned sym, bit_cnt = 0;
         for (;;) {
                 unsigned l = unsigned(f.min_len);
@@ -1618,7 +1626,7 @@ inline std::uint16_t lookup(Huff const& f, std::uint64_t p)
                 if (bit_cnt >= 32) {
                         bit_cnt -= 32;
                         std::uint32_t t; std::memcpy(&t, ptr, 4); ptr += 4;
-                        code |= std::uint64_t(__builtin_bswap32(t)) << bit_cnt;
+                        code |= std::uint64_t(std::byteswap(t)) << bit_cnt;
                 }
         }
         for (;;) {

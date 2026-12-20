@@ -133,7 +133,7 @@ def rotational(path):
             if os.path.exists(q):
                 with open(q) as f:
                     return int(f.read().strip())
-    except OSError:
+    except (OSError, AttributeError):                           # AttributeError: no os.major on Windows
         pass
     return -1
 

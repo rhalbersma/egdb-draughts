@@ -28,9 +28,11 @@
 //                                                              at most 1 GiB (a synchronous handle serializes them)
 //   resize             ftruncate                               SetFileInformationByHandle(FileEndOfFileInfo)
 //   scratch            O_EXCL, then unlink at once             CREATE_NEW with FILE_FLAG_DELETE_ON_CLOSE
-//   ReadBackFile       pwrite, and a read-only shared mapping: CreateFileMapping + a writable view; the writes are
-//                      one page cache serves both              copies into the view: Windows does not promise that a
-//                                                              view sees WriteFile's writes (MapViewOfFile, Remarks)
+//   ReadBackFile       pwrite, and a read-only shared mapping: sized up front (NTFS allocates it then: a full disk
+//                      one page cache serves both              fails create), CreateFileMapping + a writable view; the
+//                                                              writes are copies into the view: Windows does not
+//                                                              promise that a view sees WriteFile's writes
+//                                                              (MapViewOfFile, Remarks)
 
 #include <algorithm>
 #include <cerrno>
@@ -243,7 +245,9 @@ public:
                 r.size_ = n;
                 if (n == 0) return r;
 #ifdef _WIN32
-                // the mapping object makes the file n bytes long
+                // the size first: NTFS allocates the clusters of a file that is not sparse when it grows, so a full disk
+                // is this error, not a fault in a later copy into the view
+                if (!r.file_.resize(n)) return std::unexpected(why("cannot size", path));
                 HANDLE const m = ::CreateFileMappingW(r.file_.native_handle(), nullptr, PAGE_READWRITE, DWORD(std::uint64_t(n) >> 32), DWORD(n), nullptr);
                 if (!m) return std::unexpected(why("cannot map", path));
                 void* const v = ::MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, n);

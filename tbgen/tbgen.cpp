@@ -295,27 +295,34 @@ std::uint16_t from_depth(Metric mt, int d, std::uint8_t r)    // r: the wdl of t
 
 // The 8-bit sink: the material's values as depth indices, a byte per slot and side to move (the White-to-move side only
 // for a one-sided material), held in anonymous memory for the whole build (zero pages until touched); a depth beyond the
-// direct range is an escape token and its extra byte, kept aside. At the end the probe files are written from it; ver
-// fills one from a probe file. Concurrent writers: the bytes are distinct per position; the rare extra bytes go into a
-// map under a mutex.
+// direct range is an escape token and an extra byte, the extra byte in a second plane of the same shape (its pages
+// touched only where there are escapes). At the end the probe files are written from it; ver fills one from a probe file.
+// Concurrent writers and readers, no lock: each byte is a std::atomic_ref, and the token is stored with release after
+// its extra byte and loaded with acquire before it, so a reader that sees a token also sees its extra byte.
 class ByteSink final : public DepthSink<std::uint16_t>
 {
         MatIndex const& mi_;
-        std::uint8_t* map_[2]{};
+        std::uint8_t* map_[2]{};                                // the depth index, or an escape token
+        std::uint8_t* extra_[2]{};                              // the extra byte of an escape token
         std::size_t size_ = 0;
         std::atomic<bool> beyond_{ false };
-        mutable std::mutex mx_;
-        std::unordered_map<std::uint64_t, std::uint8_t> extra_[2];
         bool one_ = false;                                      // a one-sided material: the White-to-move side only
+
+        static std::uint8_t* plane(std::size_t n, int flags)
+        {
+                void* const p = ::mmap(nullptr, std::max<std::size_t>(n, 1), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | flags, -1, 0);
+                if (p == MAP_FAILED) { std::cerr << "bytes sink: cannot allocate " << n << " bytes" << std::endl; std::exit(1); }
+                return static_cast<std::uint8_t*>(p);
+        }
 
         std::uint16_t value(int side, std::uint64_t i) const
         {
                 if (one_ && side == 1) return value(0, mirror_index(mi_, i));
-                std::uint8_t const b = std::atomic_ref<std::uint8_t>(map_[side][i]).load(std::memory_order_relaxed);
+                std::uint8_t const b = std::atomic_ref<std::uint8_t>(map_[side][i]).load(std::memory_order_acquire);
                 int d = b;
                 if (b >= g_esc) {
-                        std::lock_guard lock(mx_);
-                        d = g_esc + ZRANGE * (b - g_esc) + extra_[side].at(i);
+                        std::uint8_t const x = std::atomic_ref<std::uint8_t>(extra_[side][i]).load(std::memory_order_relaxed);
+                        d = g_esc + ZRANGE * (b - g_esc) + x;
                 }
                 return from_depth(Metric::dtm, d, 0);
         }
@@ -324,14 +331,14 @@ public:
         ByteSink(Material c, MatIndex const& mi) : mi_(mi), size_(mi.size), one_(one_sided(c))
         {
                 for (int side = 0; side < (one_ ? 1 : 2); ++side) {
-                        void* const p = ::mmap(nullptr, std::max<std::size_t>(size_, 1), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-                        if (p == MAP_FAILED) { std::cerr << "bytes sink: cannot allocate " << size_ << " bytes" << std::endl; std::exit(1); }
-                        map_[side] = static_cast<std::uint8_t*>(p);
+                        map_[side] = plane(size_, 0);
+                        extra_[side] = plane(size_, MAP_NORESERVE);    // rarely touched: no swap reserved for it
                 }
         }
         ~ByteSink() override
         {
                 for (auto* m : map_) if (m) ::munmap(m, std::max<std::size_t>(size_, 1));
+                for (auto* m : extra_) if (m) ::munmap(m, std::max<std::size_t>(size_, 1));
         }
         void begin_group(std::size_t, Group const&) override {}
         void end_group() override {}
@@ -343,16 +350,21 @@ public:
                 if (d >= g_esc) {                                               // an escape token and its extra byte
                         if (d > max_depth_index(g_esc)) { beyond_.store(true, std::memory_order_relaxed); return; }
                         b = std::uint8_t(g_esc + (d - g_esc) / ZRANGE);
-                        std::lock_guard lock(mx_);
-                        extra_[side][i] = std::uint8_t((d - g_esc) % ZRANGE);
+                        std::atomic_ref<std::uint8_t>(extra_[side][i]).store(std::uint8_t((d - g_esc) % ZRANGE), std::memory_order_relaxed);
                 }
-                std::atomic_ref<std::uint8_t>(map_[side][i]).store(b, std::memory_order_relaxed);
+                std::atomic_ref<std::uint8_t>(map_[side][i]).store(b, std::memory_order_release);
         }
         void put(int side, std::uint64_t, Pos const& p, std::uint16_t v) override { if (!(one_ && side == 1)) put_slot(side, mi_.index(p), v); }
         std::uint16_t read(int side, Pos const& p) const override { return value(side, mi_.index(p)); }
         std::uint16_t at(int side, std::uint64_t slot) const override { return value(side, slot); }
         bool beyond() const { return beyond_.load(); }
-        std::uint64_t tokens() const { return extra_[0].size() + extra_[1].size(); }
+        // the slots that hold an escape token (after the writers have finished)
+        std::uint64_t tokens() const
+        {
+                std::uint64_t n = 0;
+                for (auto const* m : map_) if (m) n += std::uint64_t(std::count_if(std::execution::par, m, m + size_, [](std::uint8_t b) { return b >= g_esc; }));
+                return n;
+        }
 };
 
 std::uint16_t probe_file_value(Pos const& p0, Pos const& p, Material m);        // the probe files (below)

@@ -22,7 +22,7 @@
 // A lookup: the block by a binary search over start; the mini-block by comparing the counts; the codeword by adding
 // lengths over at most 64 bytes; the value at once if the symbol is a run of one value, else by descending the rules.
 
-#if defined(__AVX2__)
+#if defined(__AVX2__) || defined(__BMI2__)
 #include <immintrin.h>
 #endif
 #include <fcntl.h>
@@ -1483,7 +1483,7 @@ inline std::uint16_t lookup(Syz const& f, std::uint64_t p)
         if (lit < 0) while (lit < 0) lit += std::int64_t(f.sizes[--block]) + 1;
         else while (lit > std::int64_t(f.sizes[block])) lit -= std::int64_t(f.sizes[block++]) + 1;
         std::uint8_t const* ptr = f.data + (std::uint64_t(block) << f.block_bits);
-        std::uint64_t code; std::memcpy(&code, ptr, 8); code = __builtin_bswap64(code); ptr += 8;
+        std::uint64_t code; std::memcpy(&code, ptr, 8); code = std::byteswap(code); ptr += 8;
         std::uint64_t const* const base = f.base;
         unsigned sym, bit_cnt = 0;
         for (;;) {
@@ -1497,7 +1497,7 @@ inline std::uint16_t lookup(Syz const& f, std::uint64_t p)
                 if (bit_cnt >= 32) {
                         bit_cnt -= 32;
                         std::uint32_t t; std::memcpy(&t, ptr, 4); ptr += 4;
-                        code |= std::uint64_t(__builtin_bswap32(t)) << bit_cnt;
+                        code |= std::uint64_t(std::byteswap(t)) << bit_cnt;
                 }
         }
         while (f.symlen[sym] != 0) {
@@ -1604,7 +1604,7 @@ inline std::uint16_t lookup(Huff const& f, std::uint64_t p)
         std::uint64_t i;
         std::uint32_t rel = std::uint32_t(p - locate(f, p, i));
         std::uint8_t const* ptr = f.data + i * MINI;
-        std::uint64_t code; std::memcpy(&code, ptr, 8); code = __builtin_bswap64(code); ptr += 8;
+        std::uint64_t code; std::memcpy(&code, ptr, 8); code = std::byteswap(code); ptr += 8;
         unsigned sym, bit_cnt = 0;
         for (;;) {
                 unsigned l = unsigned(f.min_len);
@@ -1618,7 +1618,7 @@ inline std::uint16_t lookup(Huff const& f, std::uint64_t p)
                 if (bit_cnt >= 32) {
                         bit_cnt -= 32;
                         std::uint32_t t; std::memcpy(&t, ptr, 4); ptr += 4;
-                        code |= std::uint64_t(__builtin_bswap32(t)) << bit_cnt;
+                        code |= std::uint64_t(std::byteswap(t)) << bit_cnt;
                 }
         }
         for (;;) {

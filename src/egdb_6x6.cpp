@@ -109,7 +109,7 @@
 #include <unistd.h>
 #include <unordered_map>
 #include <vector>
-#include <nmmintrin.h>
+#include "crc32c.hpp"
 #include <omp.h>
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
@@ -3245,15 +3245,7 @@ bool unit_compress(std::string const& dir, int n, int m, int threads)
         return true;
 }
 
-// CRC32C (Castagnoli, as in iSCSI and ext4) with the SSE4.2 instruction
-std::uint32_t crc32c(std::uint32_t crc, std::uint8_t const* p, std::size_t n)
-{
-        std::uint64_t c = ~crc;
-        std::size_t i = 0;
-        for (; i + 8 <= n; i += 8) { std::uint64_t x; std::memcpy(&x, p + i, 8); c = _mm_crc32_u64(c, x); }
-        for (; i < n; ++i) c = _mm_crc32_u8(std::uint32_t(c), p[i]);
-        return ~std::uint32_t(c);
-}
+// CRC32C: crc32c(crc, p, n) of crc32c.hpp
 
 // the checksum of a compressed unit: CRC32C of its stored bytes in order (every block decoded, capture positions as
 // filled in), so independent of the zstd version that compressed it; equal for every build of the same unit

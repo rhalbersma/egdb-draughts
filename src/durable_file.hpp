@@ -5,8 +5,8 @@
 
 #pragma once
 
-// Durable files: the only platform-specific code of the pipeline. The standard library can hand data to the operating
-// system (std::fflush) but not make it reach the disk, nor make a rename survive a power loss.
+// Durable files: with mapped_file.hpp, the platform-specific code of the pipeline. The standard library can hand data
+// to the operating system (std::fflush) but not make it reach the disk, nor make a rename survive a power loss.
 //
 //   sync_file(f)               flush f and wait until its data is on disk (POSIX fsync, Windows _commit)
 //   durable_rename(from, to)   replace `to` by `from` (also if `to` exists) and wait until the rename is on disk

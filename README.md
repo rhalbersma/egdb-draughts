@@ -87,7 +87,7 @@ Against a hand-rolled `unsigned __int128` bitboard, `bit_fixed_set<64>` is exact
 
 ### Usage
 
-Requires a C++23 compiler (GCC 14 or later), CMake 3.30 or later, OpenMP, oneTBB and zstd (Boost is fetched);
+Requires a C++23 compiler (GCC 14 or later), CMake 3.28 or later, OpenMP, oneTBB and zstd (Boost is fetched);
 [tabula](https://github.com/rhalbersma/tabula) and [xstd-bits](https://github.com/rhalbersma/xstd-bits) are fetched by CMake.
 
 ```

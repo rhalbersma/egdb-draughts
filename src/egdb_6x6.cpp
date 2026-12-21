@@ -424,21 +424,16 @@ constexpr std::array<int, std::size_t(PAD_SIZE)> DENSE_OF = [] {       // padded
 constexpr pboard PLAYABLE = [] { pboard b; for (int s = 0; s < N; ++s) b.insert(std::size_t(PAD_OF[std::size_t(s)])); return b; }();
 
 // dense <-> padded: the dense bitboard's bits deposited onto the playable squares (PDEP), and gathered back (PEXT)
+// (one integer if both fit one, else over the owners of any width: a PDEP or PEXT per block)
 pboard to_pad(bitboard const& x)
 {
-        pboard y;
         if constexpr (BLOCKS == 1 && PAD_SIZE <= 64) return xstd::bit_expand(block_bits(x, 0), PLAYABLE);
-        else for (auto const sq : x) y.insert(std::size_t(PAD_OF[sq]));
-        return y;
+        else return xstd::bit_expand(xstd::bit_convert<pboard>(x), PLAYABLE);
 }
 bitboard to_dense(pboard const& y)
 {
         if constexpr (BLOCKS == 1 && PAD_SIZE <= 64) return bitboard_of_block(xstd::bit_compress<word>(y, PLAYABLE), 0);
-        else {
-                bitboard x;
-                for (auto const sq : y) x.insert(std::size_t(DENSE_OF[sq]));
-                return x;
-        }
+        else return xstd::bit_convert<bitboard>(xstd::bit_compress(y, PLAYABLE));
 }
 
 pboard shifted(pboard x, int k)                         // every square moved by k (positive: down the board)
@@ -754,13 +749,9 @@ std::uint64_t rank_in(bitboard const& x, bitboard const& mask)
                         return r;
                 }
         } else {
-                std::uint64_t r = 0;
-                std::size_t i = 0, off = 0;
-                for (int k = 0; k < BLOCKS; ++k) {
-                        bitboard const m = mask & BLOCK_SQUARES[std::size_t(k)];
-                        for (word b = xstd::bit_compress<word>(x & m, m); b != 0; b &= b - 1) r += binom[off + std::size_t(std::countr_zero(b))][++i];
-                        off += m.size();
-                }
+                std::uint64_t r = 0;                                    // the packed positions, over the owner (PEXT per block)
+                std::size_t i = 0;
+                for (auto const p : xstd::bit_compress(x, mask)) r += binom[std::size_t(p)][++i];
                 return r;
         }
 }
@@ -768,17 +759,7 @@ std::uint64_t rank_in(bitboard const& x, bitboard const& mask)
 // the packed positions in c (bits 0 .. |mask| - 1, at most 64) spread over the mask (PDEP), block by block
 bitboard expand_packed(word c, bitboard const& mask)
 {
-        if constexpr (BLOCKS == 1) return xstd::bit_expand(c, mask);
-        else {
-                bitboard out;
-                for (int k = 0; k < BLOCKS && c != 0; ++k) {
-                        bitboard const m = mask & BLOCK_SQUARES[std::size_t(k)];
-                        int const n = int(m.size());
-                        out |= xstd::bit_expand(word(c & low_bits(n)), m);
-                        c = n >= WORD_BITS ? 0 : c >> n;
-                }
-                return out;
-        }
+        return xstd::bit_expand(c, mask);
 }
 
 // the k-subset of mask with colex rank r: one table entry (small boards) or greedily, from the highest set bit down (the
@@ -799,18 +780,13 @@ bitboard unrank_in(std::uint64_t r, int k, bitboard const& mask)
                         }
                         return expand_packed(c, mask);
                 }
-                std::array<word, BLOCKS> w{}, off{}, cnt{};             // the mask's squares in each block, and before it
-                for (std::size_t b = 0, o = 0; b < std::size_t(BLOCKS); ++b) { off[b] = o; cnt[b] = (mask & BLOCK_SQUARES[b]).size(); o += cnt[b]; }
+                bitboard c;                                             // the packed positions, then spread over the mask
                 for (std::size_t i = std::size_t(k); i > 0; --i) {
                         do --p; while (binom[p][i] > r);
                         r -= binom[p][i];
-                        std::size_t b = 0;
-                        while (p >= off[b] + cnt[b]) ++b;
-                        w[b] |= word(1) << (p - off[b]);
+                        c.insert(p);
                 }
-                bitboard out;
-                for (std::size_t b = 0; b < std::size_t(BLOCKS); ++b) if (w[b]) out |= xstd::bit_expand(w[b], mask & BLOCK_SQUARES[b]);
-                return out;
+                return xstd::bit_expand(c, mask);
         }
 }
 

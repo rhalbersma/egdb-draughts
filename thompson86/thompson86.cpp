@@ -102,6 +102,18 @@ std::uint64_t file_size(Material m, int kind) { return kind < BITS ? mat_index(m
 
 std::string g_dir;
 Material g_current{ -1, -1, -1, -1 };
+// a finished file, memory-mapped read-only (random reads) for the rest of the process. One thread maps: a build maps
+// its inputs before the passes (g_frozen), check_order is a serial loop
+std::uint8_t const* map_file(std::string const& path, std::size_t size)
+{
+        static std::vector<MappedFile> kept;                    // a mapping stays where it is when its owner moves
+        auto f = MappedFile::open(path);
+        if (!f) { std::cerr << f.error() << std::endl; std::exit(1); }
+        if (f->size() != size) { std::cerr << "wrong size " << path << std::endl; std::exit(1); }
+        kept.push_back(std::move(*f));
+        return kept.back().data();
+}
+
 std::map<std::pair<Material, int>, std::uint8_t const*> g_files;    // finished materials, memory-mapped read-only
 
 bool g_frozen = false;                                  // during the passes of a build: the maps are only read

@@ -9,7 +9,7 @@
 #   cmake -B build                   configure: the materials and their memory needs, the Snakemake config
 #   cmake --build build              every database (again: checks that all is done)
 #   ctest --test-dir build -j 10     the integrity of every probe file (not built yet: skipped)
-cmake_minimum_required(VERSION 3.30)
+cmake_minimum_required(VERSION 3.28)
 project(solving_6x6 NONE)
 find_package(egdb 0.1 REQUIRED HINTS "${CMAKE_SOURCE_DIR}/toolchain" NO_DEFAULT_PATH)
 enable_testing()

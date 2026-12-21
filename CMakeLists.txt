@@ -3,7 +3,7 @@
 #    (See accompanying file LICENSE_1_0.txt or copy at
 #          http://www.boost.org/LICENSE_1_0.txt)
 
-cmake_minimum_required(VERSION 3.30)
+cmake_minimum_required(VERSION 3.28)
 project(egdb-draughts VERSION 0.1.0 LANGUAGES CXX)
 
 # tabula (header-only board geometry), pinned: its main branch changes its API. To use local checkouts instead of fetching:

@@ -18,7 +18,7 @@
 # the build directory with the profile written here (<build>/profile/config.yaml) and the values in <build>/egdb.yaml;
 # `snakemake --profile <build>/profile` from anywhere does the same as the build targets.
 
-cmake_minimum_required(VERSION 3.30)
+cmake_minimum_required(VERSION 3.28)
 project(egdb-6x6-databases LANGUAGES CXX)
 
 # ---------------------------------------------------------------- what to build

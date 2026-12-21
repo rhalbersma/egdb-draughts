@@ -3148,7 +3148,10 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         std::size_t solved = 0;
         for (std::size_t k = 0; k < groups.size(); ++k) {
                 if (solved_with_twin(groups[k], k)) {           // its values came with its twin's
+                        groups[k].load();
+                        sink->twin_group(k, groups[k]);
                         positions += std::uint64_t(sides(c)) * groups[k].P;
+                        if (!sink->keeps_groups()) groups[k].release();
                         continue;
                 }
                 ++solved;

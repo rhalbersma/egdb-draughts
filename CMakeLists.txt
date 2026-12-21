@@ -23,15 +23,15 @@ FetchContent_Declare(
     GIT_TAG 32bf9ed1e41d6bacdc471960a244c2ce5395cfe9    # 2026-11-29
     EXCLUDE_FROM_ALL                    # header-only: nothing of it in the toolchain's install
 )
-# Boost from source (1.89: Boost.Hash2, for the XXH64 at the end of tbgen's probe files, and Boost.Container). Its
+# Boost from source (1.92: Boost.Hash2, for the XXH64 at the end of tbgen's probe files, and Boost.Container). Its
 # tarball (98 MB) is kept in EGDB_DOWNLOAD_DIR, outside the build tree: a build from scratch (rm -rf build) unpacks it
 # again but does not download it again (the hash is the one Boost publishes beside the tarball)
 # (file(DOWNLOAD) skips a file that is there with the right hash; FetchContent itself would download into the build
 # tree every time)
 set(EGDB_DOWNLOAD_DIR "${PROJECT_SOURCE_DIR}/.downloads" CACHE PATH "the downloaded tarballs, kept across build trees")
-set(_boost_hash SHA256=67acec02d0d118b5de9eb441f5fb707b3a1cdd884be00ca24b9a73c995511f74)
-set(_boost_tarball "${EGDB_DOWNLOAD_DIR}/boost-1.89.0-cmake.tar.xz")
-file(DOWNLOAD https://github.com/boostorg/boost/releases/download/boost-1.89.0/boost-1.89.0-cmake.tar.xz
+set(_boost_hash SHA256=9bed76128d4e46755dbe818487788c6fceb6f72b378f4daa49b7e1e600d9088d)
+set(_boost_tarball "${EGDB_DOWNLOAD_DIR}/boost-1.92.0-cmake.tar.xz")
+file(DOWNLOAD https://github.com/boostorg/boost/releases/download/boost-1.92.0/boost-1.92.0-cmake.tar.xz
      "${_boost_tarball}" EXPECTED_HASH ${_boost_hash} SHOW_PROGRESS STATUS _boost_status)
 list(GET _boost_status 0 _boost_code)
 if(NOT _boost_code EQUAL 0)

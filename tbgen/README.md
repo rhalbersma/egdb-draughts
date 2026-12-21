@@ -204,7 +204,7 @@ As a toolchain and a database project, the way a C++ project uses an installed c
 <project>/toolchain`), and in the project `cmake -B build`, `cmake --build build`, `ctest --test-dir build`. The project
 says what to build in its `src/CMakeLists.txt`, e.g. `egdb_databases(RULES international checkers OBJECTIVES standard
 giveaway breakthrough BOARDS 6x6 PIECES 6v6)`; see [`examples/solving_6x6/`](../examples/solving_6x6/). The toolchain's
-CMake targets fetch Boost 1.89 (Hash2 and Container) from source. By hand (Boost.Hash2's headers on the include path):
+CMake targets fetch Boost 1.92 (Hash2 and Container) from source. By hand (Boost.Hash2's headers on the include path):
 
 ```bash
 g++-14 -std=c++23 -O2 -march=native -fopenmp -I<boost-hash2>/include -I<xstd-bits>/include -I<xstd-ints>/include -I<xstd-misc>/include -I<tabula>/include tbgen/tbgen.cpp -lzstd -ltbb -o build/international-6x6-tbgen

@@ -453,7 +453,7 @@ but these are the ones the results come from.
 | Snakemake | 9.27.2, on Python 3.12.3 | `pip install snakemake==9.27.2`, in the venv below |
 | oneTBB | 2021.11.0 | `libtbb-dev` (runs `std::execution::par` with GCC's standard library) |
 | zstd | 1.5.5 | `libzstd-dev` |
-| Boost | 1.89.0 | fetched by CMake (`boost-1.89.0-cmake.tar.xz`) |
+| Boost | 1.92.0 | fetched by CMake (`boost-1.92.0-cmake.tar.xz`) |
 | tabula, xstd-bits | 9ef96c9 (2026-11-08), 32bf9ed (2026-11-29) | fetched by CMake, pinned in `CMakeLists.txt` |
 
 The compiler, from the GCC snapshot of 2025-10-19 (`gcc-16-20251019` on gcc.gnu.org's snapshots), configured as

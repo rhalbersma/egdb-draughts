@@ -315,6 +315,7 @@ class ByteSink final : public DepthSink<std::uint16_t>
         std::size_t size_ = 0;
         std::atomic<bool> beyond_{ false };
         bool one_ = false;                                      // a one-sided material: the White-to-move side only
+        bool twin_ = false;                                     // the current group's Black-to-move values: its twin's
 
         static std::uint8_t* plane(AnonymousMemory& m, std::size_t n, AnonymousOptions opt)
         {
@@ -344,7 +345,7 @@ public:
                         extra_[side] = plane(extra_mem_[side], size_, { .noreserve = true });     // rarely touched: no swap reserved for it
                 }
         }
-        void begin_group(std::size_t, Group const&) override {}
+        void begin_group(std::size_t, Group const& g) override { twin_ = g.twin >= 0; }
         void end_group() override {}
         void put_slot(int side, std::uint64_t i, std::uint16_t v)
         {
@@ -358,7 +359,11 @@ public:
                 }
                 std::atomic_ref<std::uint8_t>(map_[side][i]).store(b, std::memory_order_release);
         }
-        void put(int side, std::uint64_t, Pos const& p, std::uint16_t v) override { if (!(one_ && side == 1)) put_slot(side, mi_.index(p), v); }
+        void put(int side, std::uint64_t, Pos const& p, std::uint16_t v) override
+        {
+                if (!(one_ && side == 1)) put_slot(side, mi_.index(p), v);
+                else if (twin_) put_slot(0, mi_.index(mirror(p)), v);   // its twin's White-to-move value (pair_twins)
+        }
         std::uint16_t read(int side, Pos const& p) const override { return value(side, mi_.index(p)); }
         std::uint16_t at(int side, std::uint64_t slot) const override { return value(side, slot); }
         bool beyond() const { return beyond_.load(); }
@@ -835,14 +840,21 @@ constexpr DepthCodes dtm_codes{ true, 245, 246 }, dtz_codes{ false, 123, 122 }; 
 inline std::string date_time()
 {
         std::time_t const now = std::time(nullptr);
+        std::tm tm{};
+#ifdef _WIN32
+        localtime_s(&tm, &now);
+#else
+        localtime_r(&now, &tm);         // (glibc's std::localtime reads the time zone file again at every call)
+#endif
         char buf[32];
-        std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M:%S", std::localtime(&now));
+        std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M:%S", &tm);
         return buf;
 }
 
 class PassLog
 {
         int tables_;
+        bool on_;                       // off: the counts only (a small group)
         std::uint64_t decided_ = 0, capture_draws_ = 0;
         static void put(std::string const& line) { std::fputs(line.c_str(), stdout); std::fputc('\n', stdout); std::fflush(stdout); }
         static std::string line(std::string const& pass, int stm, char dir, std::string const& plies, std::uint64_t scanned, std::uint64_t losses, std::uint64_t wins, double s)
@@ -853,8 +865,9 @@ class PassLog
                 return buf;
         }
 public:
-        explicit PassLog(int tables) : tables_(tables)
+        explicit PassLog(int tables, bool on = true) : tables_(tables), on_(on)
         {
+                if (!on_) return;
                 char buf[256];
                 std::snprintf(buf, sizeof buf, "%-19s %5s %4s %4s %7s %15s %15s %15s %10s %13s", "date       time", "pass", "stm", "dir", "plies", "scanned", "losses", "wins", "s", "pos/s");
                 put(buf);
@@ -862,19 +875,20 @@ public:
         void pass0(int stm, std::uint64_t scanned, std::uint64_t losses, std::uint64_t wins, std::uint64_t draws, double s)
         {
                 decided_ += losses + wins + draws; capture_draws_ += draws;
-                put(line("0", stm, 'F', "exits", scanned, losses, wins, s) + "  (" + thousands(draws) + " capture draws)");
+                if (on_) put(line("0", stm, 'F', "exits", scanned, losses, wins, s) + "  (" + thousands(draws) + " capture draws)");
         }
         // every sweep, those that decide nothing too; plies: the depths it decides (losses of the side to move / wins of the
         // other side), N/A for the closing sweeps (beyond the deepest value: nothing left to decide)
         void sweep(int pass, int stm, bool forward, std::string const& plies, std::uint64_t scanned, std::uint64_t losses, std::uint64_t wins, double s)
         {
                 decided_ += losses + wins;
-                put(line(std::to_string(pass), stm, forward ? 'F' : 'R', plies, scanned, losses, wins, s));
+                if (on_) put(line(std::to_string(pass), stm, forward ? 'F' : 'R', plies, scanned, losses, wins, s));
         }
         // passes: pass 0 and the sweeps; closing: the sweeps among them that only confirm nothing is left; deepest: the
         // deepest value in plies (-1: no depths)
         void done(int passes, int closing, int deepest, std::uint64_t positions, double s)
         {
+                if (!on_) return;
                 std::uint64_t const draws = positions - decided_ + capture_draws_;
                 put(date_time() + " done: " + std::to_string(passes) + " passes (pass 0 and " + std::to_string(passes - 1) + " sweeps, the last " + std::to_string(closing)
                     + " closing)" + (deepest >= 0 ? ", deepest value " + std::to_string(deepest) + " plies" : std::string()) + ", " + thousands(positions) + " positions ("
@@ -1536,8 +1550,11 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         std::vector<std::array<std::uint64_t, 4>> snap_mask[2]; // per table and block: their depths mod 256
         std::vector<std::uint8_t> snap_has[2];                  // per table: the depths mod 256 that occur
         std::atomic<std::uint64_t> snap_bytes{ 0 };
-        constexpr int HMAX = 4096;
-        std::vector<std::uint64_t> hist[2] = { std::vector<std::uint64_t>(HMAX), std::vector<std::uint64_t>(HMAX) };   // pass 0's wins by depth
+        // pass 0's wins by depth, for the sweeps' direction (an estimate: the depths beyond are left out). Its size: at most
+        // HMAX, and no larger than the group (64 at least): zeroing 64 KB was most of a small group's time
+        constexpr std::uint64_t HMAX = 4096;
+        int const hmax = int(std::clamp<std::uint64_t>(P, 64, HMAX));
+        std::vector<std::uint64_t> hist[2] = { std::vector<std::uint64_t>(std::size_t(hmax)), std::vector<std::uint64_t>(std::size_t(hmax)) };
         std::atomic<int> max_depth{ 0 };
         auto const note_depth = [&](int d) {
                 int cur = max_depth.load(std::memory_order_relaxed);
@@ -1592,7 +1609,11 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         // marked (each position counted once, when it is first known to be won or lost), its direction (F forward,
         // R retrograde) and the depths it decides. Every sweep is shown, those that decide nothing too; the last ones,
         // beyond the deepest value, only close the solve (plies N/A)
-        rtb::PassLog plog(n_tables);
+        // the pass log and the engine's summary line of a group of at least 2^16 positions: the small groups of the fine
+        // granularities (118,587 one-position groups in 06-03-03-03-03 by configuration) would spend most of their time on
+        // their lines (19 a group); the material's own lines sum them up
+        bool const logged = P >= (std::uint64_t(1) << 16);
+        rtb::PassLog plog(n_tables, logged);
         // pass 0, table by table (its blocks are the blocks of the sweeps, for the snapshot)
         auto const t0 = std::chrono::steady_clock::now();
         for (int stm = 0; stm < n_tables; ++stm) {
@@ -1631,7 +1652,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 if (wn < INF) {
                                         md = std::max(md, wn);
                                         if (wn < 8) ++wins_at[std::size_t(wn)];
-                                        else if (wn < HMAX) std::atomic_ref<std::uint64_t>(hist[col][std::size_t(wn)]).fetch_add(1, std::memory_order_relaxed);
+                                        else if (wn < hmax) std::atomic_ref<std::uint64_t>(hist[col][std::size_t(wn)]).fetch_add(1, std::memory_order_relaxed);
                                         ++n_win;                                                         // (a PAWN_WIN is won: its depth may still shrink)
                                         if (!in || !X) { cells.put(id, win_code(wn)); continue; }      // decided
                                         cells.put(id, PAWN_WIN);                                     // provisional
@@ -1790,7 +1811,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 Dir const dir = dir_next[col];
                 std::uint64_t F = wins_into[col];
                 if (!ord) F += ply < 2 ? hist[col][1] : 0;
-                else F += (has_w && dw1 < HMAX ? hist[col][std::size_t(dw1)] : 0) + (!par && has_w2 && dw2 < HMAX ? hist[col][std::size_t(dw2)] : 0);
+                else F += (has_w && dw1 < hmax ? hist[col][std::size_t(dw1)] : 0) + (!par && has_w2 && dw2 < hmax ? hist[col][std::size_t(dw2)] : 0);
                 if (dir_mode == 2 && win_phase) dir_next[opp] = double(undecided[opp]) < alpha * double(F) ? Dir::forward : Dir::retro;
                 bool const mark = dir_next[opp] == Dir::retro;
                 bool const fwd = loss_phase && dir == Dir::forward;
@@ -1864,8 +1885,10 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 // parity: in ply - 1 or ply, and ply or ply + 1); a sweep beyond the deepest value only closes the solve
                 bool const closing = losses_now + new_wins_now == 0 && (!ord || (par ? de : ply - 1) > max_depth.load());
                 n_closing = closing ? n_closing + 1 : 0;
-                std::string const plies = closing ? "N/A" : !ord ? "-" : par ? std::format("{}/{}", de, de + 1) : std::format("{}-{}/{}-{}", ply - 1, ply, ply, ply + 1);
-                plog.sweep(ply + 1, own.stm, fwd, plies, scanned_now, losses_now, new_wins_now, seconds_since(ts));
+                if (logged) {
+                        std::string const plies = closing ? "N/A" : !ord ? "-" : par ? std::format("{}/{}", de, de + 1) : std::format("{}-{}/{}-{}", ply - 1, ply, ply, ply + 1);
+                        plog.sweep(ply + 1, own.stm, fwd, plies, scanned_now, losses_now, new_wins_now, seconds_since(ts));
+                }
         };
         // the driver: the plies in turn, the sweep of the side ply mod 2 (White's at the even plies), its moves and
         // unmoves leading into the other side's table
@@ -1921,9 +1944,10 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 });
         if (left.load() != 0) { std::cerr << "engine: " << left.load() << " positions left undecided or without a value" << std::endl; std::abort(); }
         g_stats.rounds += seconds_since(t1);
-        std::cout << "engine steps (" << Cells::bits << " bits, " << (n_tables == 1 ? "one table" : "two tables") << ", table " << thousands(store.bytes()) << " bytes): sweeps " << duration(t_sweeps) << " (" << ply << " sweeps, "
-                  << forward_sweeps << " forward, " << snaps.size() << " reductions " << duration(t_reduce) << "), output " << duration(seconds_since(t3))
-                  << ", snapshot " << thousands(snap_bytes.load()) << " bytes" << std::endl;
+        if (logged)
+                std::cout << "engine steps (" << Cells::bits << " bits, " << (n_tables == 1 ? "one table" : "two tables") << ", table " << thousands(store.bytes()) << " bytes): sweeps " << duration(t_sweeps) << " (" << ply << " sweeps, "
+                          << forward_sweeps << " forward, " << snaps.size() << " reductions " << duration(t_reduce) << "), output " << duration(seconds_since(t3))
+                          << ", snapshot " << thousands(snap_bytes.load()) << " bytes" << std::endl;
 }
 
 template<class ExecutionPolicy>
@@ -3120,7 +3144,14 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         g_stats = {};
         auto const t0 = std::chrono::steady_clock::now();
         std::uint64_t positions = 0;
+        if (one_sided(c)) pair_twins(groups);
+        std::size_t solved = 0;
         for (std::size_t k = 0; k < groups.size(); ++k) {
+                if (solved_with_twin(groups[k], k)) {           // its values came with its twin's
+                        positions += std::uint64_t(sides(c)) * groups[k].P;
+                        continue;
+                }
+                ++solved;
                 groups[k].load();                               // its list of configurations, if it has one
                 sink->begin_group(k, groups[k]);
                 solve_group(groups[k], *sink, policy);
@@ -3173,7 +3204,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         double const sec = seconds_since(t0);
         if (one_sided(c)) { wins[1] = wins[0].load(); losses[1] = losses[0].load(); }    // Black to move: the mirror images
         std::cout << "material " << probe_name(c) << " " << metric_name() << (g_group_files ? " group files" : g_byte_sink ? " bytes" : " array") << ": "
-                  << thousands(groups.size()) << " groups, " << thousands(positions) << " positions, " << thousands(mi.size) << " slots, wins " << thousands(wins[0].load()) << " / "
+                  << thousands(groups.size()) << " groups" << (solved != groups.size() ? " (" + thousands(solved) + " solved, the others with their twins)" : std::string()) << ", " << thousands(positions) << " positions, " << thousands(mi.size) << " slots, wins " << thousands(wins[0].load()) << " / "
                   << thousands(wins[1].load()) << ", losses " << thousands(losses[0].load()) << " / " << thousands(losses[1].load()) << " (White / Black to move), longest " << longest.load()
                   << " plies, peak RSS " << thousands(std::max(peak_solve, peak_write)) << " MB, " << duration(sec) << std::endl;
         std::cout << "probe files " << probe_path(dir, c, "dtm") << " " << thousands(fb.bytes[1]) << " bytes, " << probe_path(dir, c, "wdl") << " " << thousands(fb.bytes[2]) << " bytes ("

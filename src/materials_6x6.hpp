@@ -376,6 +376,7 @@ struct Group {
         std::uint64_t count = 0;                                        // configurations
         std::uint64_t P = 0;                                            // positions per side to move: count x K
         std::vector<std::uint64_t> men;                                 // the men indices (after load), ascending
+        std::ptrdiff_t twin = -1;                                       // the group of its mirror images (pair_twins), else -1
 
         bool loaded() const { return all || men.size() == count; }
         void load();
@@ -639,6 +640,38 @@ std::vector<Material> successor_materials(Material c)
         return out;
 }
 
+// ---------------------------------------------------------------- twins: a one-sided material by finer groups
+//
+// In a material that is its own colour mirror (one-sided: tbgen's one_sided) a group's Black-to-move positions are the
+// mirror images of the White-to-move positions of its twin: the group with White's and Black's tempo swapped (the same
+// total; by configuration, the men mirrored too). A man move lowers the total, so neither leads into the other, and
+// solving the first solves both: its rounds put its Black-to-move values (side 1), the sinks keep them as the twin's
+// White-to-move values, and the twin is not solved. A group that is its own mirror image (equal tempi, a symmetric
+// configuration) has no twin, nor has a whole material (the engine's one table)
+inline bool solved_with_twin(Group const& g, std::size_t k) { return g.twin >= 0 && std::size_t(g.twin) < k; }
+
+void pair_twins(std::vector<Group>& groups)
+{
+        if (groups.empty() || groups[0].all) return;
+        GroupFinder const find(groups);
+        for (std::size_t k = 0; k < groups.size(); ++k) {
+                Group& g = groups[k];
+                if (g.white < 0) continue;                              // by total tempo only (dtz): its own mirror image
+                std::uint64_t only = g.only;
+                if (only != ~std::uint64_t(0)) {                        // one configuration: its men mirrored
+                        Pos p;
+                        g.mi->place(only, 0, 0, p);
+                        Pos const q = mirror(p);
+                        only = g.mi->men_index(q.m[0], q.m[1]);
+                }
+                auto const it = find.at.find({ g.distance, g.distance - g.white, only });
+                if (it == find.at.end()) { std::cerr << "pair_twins: group " << k << " has no mirror group" << std::endl; std::abort(); }
+                if (it->second != k) g.twin = std::ptrdiff_t(it->second);
+        }
+        for (std::size_t k = 0; k < groups.size(); ++k)
+                if (groups[k].twin >= 0 && groups[std::size_t(groups[k].twin)].twin != std::ptrdiff_t(k)) { std::cerr << "pair_twins: not a pair" << std::endl; std::abort(); }
+}
+
 // ---------------------------------------------------------------- depth sinks: where the depths of the material being built go
 //
 // The rounds only put depths (V: a byte in thompson86, a 16-bit value in tbgen) and never read them back for their own
@@ -667,11 +700,16 @@ class ArraySink final : public DepthSink<V>
 {
         MatIndex const& mi_;
         std::array<std::vector<V>, 2> res_;
+        bool twin_ = false;                                             // the current group's Black-to-move values: its twin's
 
 public:
         explicit ArraySink(MatIndex const& mi) : mi_(mi) { for (auto& r : res_) r.assign(mi.size, 0); }
-        void begin_group(std::size_t, Group const&) override {}
-        void put(int side, std::uint64_t, Pos const& p, V value) override { res_[std::size_t(side)][mi_.index(p)] = value; }
+        void begin_group(std::size_t, Group const& g) override { twin_ = g.twin >= 0; }
+        void put(int side, std::uint64_t, Pos const& p, V value) override
+        {
+                if (side == 1 && twin_) res_[0][mi_.index(mirror(p))] = value;
+                else res_[std::size_t(side)][mi_.index(p)] = value;
+        }
         void end_group() override {}
         V read(int side, Pos const& p) const override { return res_[std::size_t(side)][mi_.index(p)]; }
         V at(int side, std::uint64_t slot) const override { return res_[std::size_t(side)][slot]; }
@@ -692,6 +730,12 @@ class GroupSink final : public DepthSink<V>
         std::size_t k_ = 0;
         std::array<std::vector<V>, 2> buf_;                  // the current group, both sides to move
 
+        V read_in(std::size_t k, int side, Pos const& p) const
+        {
+                if (!done_[k]) return 0;
+                return reinterpret_cast<V const*>(file_[std::size_t(side)].data())[gbase_[k] + groups_[k].index(p)];
+        }
+
 public:
         GroupSink(std::string const& dir, Material c, MatIndex const& mi, std::vector<Group> const& groups)
         :
@@ -699,7 +743,7 @@ public:
         {
                 for (std::size_t k = 0; k < groups.size(); ++k) {
                         gbase_.push_back(total_);
-                        total_ += groups[k].P;
+                        if (!solved_with_twin(groups[k], k)) total_ += groups[k].P;
                 }
                 for (int side : { 0, 1 }) {     // one file per side, in group order, sized up front, read through memory
                         path_[std::size_t(side)] = dir + "/" + c.tree() + "tmp-" + c.stem() + "-" + metric_name() + (side == 0 ? "-wtm" : "-btm");
@@ -735,8 +779,9 @@ public:
         V read(int side, Pos const& p) const override
         {
                 std::size_t const k = find_(groups_, p);
-                if (k >= groups_.size() || !done_[k]) return 0;
-                return reinterpret_cast<V const*>(file_[std::size_t(side)].data())[gbase_[k] + groups_[k].index(p)];
+                if (k >= groups_.size()) return 0;
+                if (solved_with_twin(groups_[k], k)) return read_in(std::size_t(groups_[k].twin), 1 - side, mirror(p));
+                return read_in(k, side, p);
         }
 
         V at(int side, std::uint64_t slot) const override  // un-rank the slot, then read its group

@@ -315,6 +315,7 @@ class ByteSink final : public DepthSink<std::uint16_t>
         std::size_t size_ = 0;
         std::atomic<bool> beyond_{ false };
         bool one_ = false;                                      // a one-sided material: the White-to-move side only
+        bool twin_ = false;                                     // the current group's Black-to-move values: its twin's
 
         static std::uint8_t* plane(AnonymousMemory& m, std::size_t n, AnonymousOptions opt)
         {
@@ -344,7 +345,7 @@ public:
                         extra_[side] = plane(extra_mem_[side], size_, { .noreserve = true });     // rarely touched: no swap reserved for it
                 }
         }
-        void begin_group(std::size_t, Group const&) override {}
+        void begin_group(std::size_t, Group const& g) override { twin_ = g.twin >= 0; }
         void end_group() override {}
         void put_slot(int side, std::uint64_t i, std::uint16_t v)
         {
@@ -358,7 +359,11 @@ public:
                 }
                 std::atomic_ref<std::uint8_t>(map_[side][i]).store(b, std::memory_order_release);
         }
-        void put(int side, std::uint64_t, Pos const& p, std::uint16_t v) override { if (!(one_ && side == 1)) put_slot(side, mi_.index(p), v); }
+        void put(int side, std::uint64_t, Pos const& p, std::uint16_t v) override
+        {
+                if (!(one_ && side == 1)) put_slot(side, mi_.index(p), v);
+                else if (twin_) put_slot(0, mi_.index(mirror(p)), v);   // its twin's White-to-move value (pair_twins)
+        }
         std::uint16_t read(int side, Pos const& p) const override { return value(side, mi_.index(p)); }
         std::uint16_t at(int side, std::uint64_t slot) const override { return value(side, slot); }
         bool beyond() const { return beyond_.load(); }
@@ -3139,7 +3144,14 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         g_stats = {};
         auto const t0 = std::chrono::steady_clock::now();
         std::uint64_t positions = 0;
+        if (one_sided(c)) pair_twins(groups);
+        std::size_t solved = 0;
         for (std::size_t k = 0; k < groups.size(); ++k) {
+                if (solved_with_twin(groups[k], k)) {           // its values came with its twin's
+                        positions += std::uint64_t(sides(c)) * groups[k].P;
+                        continue;
+                }
+                ++solved;
                 groups[k].load();                               // its list of configurations, if it has one
                 sink->begin_group(k, groups[k]);
                 solve_group(groups[k], *sink, policy);
@@ -3192,7 +3204,7 @@ bool build_material(std::string const& dir, Material c, ExecutionPolicy const& p
         double const sec = seconds_since(t0);
         if (one_sided(c)) { wins[1] = wins[0].load(); losses[1] = losses[0].load(); }    // Black to move: the mirror images
         std::cout << "material " << probe_name(c) << " " << metric_name() << (g_group_files ? " group files" : g_byte_sink ? " bytes" : " array") << ": "
-                  << thousands(groups.size()) << " groups, " << thousands(positions) << " positions, " << thousands(mi.size) << " slots, wins " << thousands(wins[0].load()) << " / "
+                  << thousands(groups.size()) << " groups" << (solved != groups.size() ? " (" + thousands(solved) + " solved, the others with their twins)" : std::string()) << ", " << thousands(positions) << " positions, " << thousands(mi.size) << " slots, wins " << thousands(wins[0].load()) << " / "
                   << thousands(wins[1].load()) << ", losses " << thousands(losses[0].load()) << " / " << thousands(losses[1].load()) << " (White / Black to move), longest " << longest.load()
                   << " plies, peak RSS " << thousands(std::max(peak_solve, peak_write)) << " MB, " << duration(sec) << std::endl;
         std::cout << "probe files " << probe_path(dir, c, "dtm") << " " << thousands(fb.bytes[1]) << " bytes, " << probe_path(dir, c, "wdl") << " " << thousands(fb.bytes[2]) << " bytes ("

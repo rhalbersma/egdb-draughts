@@ -101,8 +101,10 @@ Boost.Hash2, computed page by page) of every byte before them, the same as `xxhs
 
 A material that is its own colour mirror (the same men and the same kings on both sides, e.g. `12-06-06-03-03`) has one
 sub-table per file, White to move: with Black to move a position is its mirror image with White to move, and every
-reader mirrors it first. Its build uses one table for both sides (the material solved whole). `EGDB_TWO_SIDED` in the
-environment keeps both sides.
+reader mirrors it first. Its build uses one table for both sides (the material solved whole). By `tempi` or
+`configuration` its groups come in twins: a group's Black-to-move positions are the mirror images of the White-to-move
+positions of the group with the two tempi swapped (by configuration, the men mirrored too), so solving one solves both
+and the twin is skipped (`pair_twins`). `EGDB_TWO_SIDED` in the environment keeps both sides.
 
 Only dtm is built for now. dtc and dtz need only the outcome of the materials their moves lead into (every move out
 of a material is a goal move there), which the `.wdl` files hold; their own probe files are not defined yet.

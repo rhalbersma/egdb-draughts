@@ -167,6 +167,15 @@ inline bool dual_side(int stm) { return g_dual_index != 0 && stm == 2 - g_dual_i
 // a configuration of the men (white men, then black men over what the white men leave) and the king index within it
 // (white kings over the free squares, black kings over what is left). Every configuration of a material leaves the same
 // number of free squares, so it holds the same number K = nk1 nk2 of king placements.
+// men_index counts on the dense squares in row order from the top (PDN order: White's promotion row first), so that a
+// white man move lowers the white men's rank and a black man move raises the black men's: then every man move lowers
+// the men index, and the configurations in index order are a build order. A numbering from the bottom or by columns
+// would break that without a sign (a lookup into a configuration not yet built reads a draw)
+static_assert([] {
+        for (int s = 1; s < N; ++s) if (row_of(s) < row_of(s - 1)) return false;
+        return true;
+}(), "the men index needs the squares in row order from the top");
+
 struct MatIndex {
         Material c;
         std::uint64_t swm, sbm, size = 0;                       // placements of the white men, of the black men alone; positions per side to move
@@ -205,9 +214,15 @@ struct MatIndex {
 
         std::uint64_t kings() const { return nk1 * nk2; }      // K: king placements per configuration
 
+        // (needs the squares in row order from the top, White's promotion row first: the static_assert above)
+        // the men index: the white men's rank, then the black men's rank among the free squares, counted down from the end
+        // of the white men's block. Every man move then lowers it: a white man moves to a lower square (a lower rank of
+        // the white men, an earlier block), a black man to a higher one (a higher colex rank, so a lower index in the
+        // block). The configurations in index order are a build order (the men moves lead into finished ones)
         std::uint64_t men_index(bitboard const& wm, bitboard const& bm) const
         {
-                return off[rank_in(wm, DOM_WM)] + rank_in(bm, DOM_BM - wm);
+                std::uint64_t const rw = rank_in(wm, DOM_WM);
+                return off[rw + 1] - 1 - rank_in(bm, DOM_BM - wm);
         }
 
         std::uint64_t king_index(Pos const& p) const { return king_index(FULL - p.m[0] - p.m[1], p.k[0], p.k[1]); }
@@ -242,7 +257,7 @@ struct MatIndex {
                 std::uint64_t const rw = std::uint64_t(std::ranges::upper_bound(off, mi) - off.begin()) - 1;
                 p.stm = stm;
                 p.m[0] = unrank_in(rw, c.wm, DOM_WM);
-                p.m[1] = unrank_in(mi - off[rw], c.bm, DOM_BM - p.m[0]);
+                p.m[1] = unrank_in(off[rw + 1] - 1 - mi, c.bm, DOM_BM - p.m[0]);     // (men_index: counted down)
                 bitboard const free = FULL - p.m[0] - p.m[1];
                 p.k[0] = unrank_in(ki / nk2, c.wk, free);
                 p.k[1] = unrank_in(ki % nk2, c.bk, free - p.k[0]);
@@ -314,6 +329,10 @@ template<std::uint64_t B = block_size, class ExecutionPolicy, class F>
 void for_blocks(ExecutionPolicy&& policy, std::uint64_t n, F&& f)
 {
         static_assert(B > 0 && B % (8 * cache_line) == 0, "for_blocks: a block covers whole cache lines of every bit plane");
+        if (n <= B) {           // one block: run it here. A parallel std::for_each over one element still dispatches to
+                if (n > 0) f(std::uint64_t(0), n);      // the thread pool and waits, a cost per call that a fine group
+                return;                                 // (a configuration: a sweep per ply) pays thousands of times
+        }
         std::vector<std::uint64_t> starts;
         for (std::uint64_t s = 0; s < n; s += B) starts.push_back(s);
         auto const run = [&](std::uint64_t s) { f(s, std::min(n, s + B)); };
@@ -376,6 +395,7 @@ struct Group {
         std::uint64_t count = 0;                                        // configurations
         std::uint64_t P = 0;                                            // positions per side to move: count x K
         std::vector<std::uint64_t> men;                                 // the men indices (after load), ascending
+        std::ptrdiff_t twin = -1;                                       // the group of its mirror images (pair_twins), else -1
 
         bool loaded() const { return all || men.size() == count; }
         void load();
@@ -421,14 +441,22 @@ struct Group {
         }
 
         // the index update: the local index of p (at local index g) with one of side's kings moved from a to b (dense
-        // squares). The men stay, so the configuration and the free squares stay: only the king index is recomputed
+        // squares). The men stay, so the configuration and the free squares stay: only the king index is recomputed.
+        // A king of the low-order set (Black's, White's in the dual order) leaves the high-order set and so the low set's
+        // domain as they are: only its own term changes. A king of the high-order set changes the low set's domain too
+        // (its free squares), and both terms are recomputed
         std::uint64_t king_moved(Pos const& p, std::uint64_t g, int side, int a, int b) const
         {
                 bitboard k[2] = { p.k[0], p.k[1] };
                 k[side].erase(std::size_t(a));
                 k[side].insert(std::size_t(b));
-                if (dual(p.stm)) return g - g % K + mi->king_index_dual(FULL - p.m[0] - p.m[1], k[0], k[1]);
-                return g - g % K + mi->king_index(FULL - p.m[0] - p.m[1], k[0], k[1]);
+                bitboard const free = FULL - p.m[0] - p.m[1];
+                if (dual(p.stm)) {
+                        if (side == 0) return g - g % mi->nkd2 + rank_in(k[0], free - p.k[1]);
+                        return g - g % K + mi->king_index_dual(free, k[0], k[1]);
+                }
+                if (side == 1) return g - g % mi->nk2 + rank_in(k[1], free - p.k[0]);
+                return g - g % K + mi->king_index(free, k[0], k[1]);
         }
 };
 
@@ -555,7 +583,8 @@ std::uint64_t successor_index(Group const& g, Pos const& p, std::uint64_t gp, Mo
 
 // ---------------------------------------------------------------- the groups of a material, in dependency order
 
-// in dependency order: a man move lowers its colour's tempo (and the total), so smaller totals come first
+// in dependency order: a man move lowers its colour's tempo (and the total), so smaller totals come first; one group per
+// configuration in index order (a man move lowers the men index too, see men_index)
 std::vector<Group> groups_of(Material c)
 {
         MatIndex const& mi = mat_index(c);
@@ -580,7 +609,7 @@ std::vector<Group> groups_of(Material c)
                                 ones.push_back({ tw + black_tempo(bm), tw, mi.men_index(wm, bm) });
                         });
                 });
-                std::ranges::sort(ones, {}, [](One const& o) { return std::tuple(o.distance, o.white, o.m); });
+                std::ranges::sort(ones, {}, &One::m);                   // index order: men moves lead to lower indices (men_index)
                 for (One const& o : ones) { Group g = make(o.distance, o.white, 1); g.only = o.m; out.push_back(std::move(g)); }
         } else {                                                        // tempi: (total, White's); dtz material: total
                 bool const by_white = g_granularity == Granularity::tempi;
@@ -639,6 +668,38 @@ std::vector<Material> successor_materials(Material c)
         return out;
 }
 
+// ---------------------------------------------------------------- twins: a one-sided material by finer groups
+//
+// In a material that is its own colour mirror (one-sided: tbgen's one_sided) a group's Black-to-move positions are the
+// mirror images of the White-to-move positions of its twin: the group with White's and Black's tempo swapped (the same
+// total; by configuration, the men mirrored too). A man move lowers the total, so neither leads into the other, and
+// solving the first solves both: its rounds put its Black-to-move values (side 1), the sinks keep them as the twin's
+// White-to-move values, and the twin is not solved. A group that is its own mirror image (equal tempi, a symmetric
+// configuration) has no twin, nor has a whole material (the engine's one table)
+inline bool solved_with_twin(Group const& g, std::size_t k) { return g.twin >= 0 && std::size_t(g.twin) < k; }
+
+void pair_twins(std::vector<Group>& groups)
+{
+        if (groups.empty() || groups[0].all) return;
+        GroupFinder const find(groups);
+        for (std::size_t k = 0; k < groups.size(); ++k) {
+                Group& g = groups[k];
+                if (g.white < 0) continue;                              // by total tempo only (dtz): its own mirror image
+                std::uint64_t only = g.only;
+                if (only != ~std::uint64_t(0)) {                        // one configuration: its men mirrored
+                        Pos p;
+                        g.mi->place(only, 0, 0, p);
+                        Pos const q = mirror(p);
+                        only = g.mi->men_index(q.m[0], q.m[1]);
+                }
+                auto const it = find.at.find({ g.distance, g.distance - g.white, only });
+                if (it == find.at.end()) { std::cerr << "pair_twins: group " << k << " has no mirror group" << std::endl; std::abort(); }
+                if (it->second != k) g.twin = std::ptrdiff_t(it->second);
+        }
+        for (std::size_t k = 0; k < groups.size(); ++k)
+                if (groups[k].twin >= 0 && groups[std::size_t(groups[k].twin)].twin != std::ptrdiff_t(k)) { std::cerr << "pair_twins: not a pair" << std::endl; std::abort(); }
+}
+
 // ---------------------------------------------------------------- depth sinks: where the depths of the material being built go
 //
 // The rounds only put depths (V: a byte in thompson86, a 16-bit value in tbgen) and never read them back for their own
@@ -647,7 +708,9 @@ std::vector<Material> successor_materials(Material c)
 //   groups   only the current group's bytes in RAM; each finished group is appended to one file per side in group
 //            order (strictly sequential writes), mapped once read-only for the lookups: a finished group is an input
 //            like a finished material. (A file per group would need two memory maps per group, and the 1986 style has
-//            tens of thousands of groups per material, more than the kernel's map limit.)
+//            tens of thousands of groups per material, more than the kernel's map limit.) By configuration the groups
+//            come in index order, so the files are the material's own tables in slot order: a lookup reads its slot,
+//            and the files are the uncompressed build db the material's probe files are made from
 // Either way the material's files are written by one sequential pass in index order that gathers each slot's byte.
 template<class V>
 class DepthSink
@@ -658,6 +721,9 @@ public:
         virtual void begin_group(std::size_t k, Group const& g) = 0;
         virtual void put(int side, std::uint64_t local, Pos const& p, V value) = 0;      // local: index in the group
         virtual void end_group() = 0;
+        // group k is solved with its twin (pair_twins): its values are the twin's, mirrored. The array and bytes sinks
+        // hold them already (put them at the mirrored slots); a sink in group order appends them now
+        virtual void twin_group(std::size_t, Group const&) {}
         virtual V read(int side, Pos const& p) const = 0;            // a finished group's byte, else 0
         virtual V at(int side, std::uint64_t slot) const = 0;        // the byte of a slot of the material
 };
@@ -667,15 +733,31 @@ class ArraySink final : public DepthSink<V>
 {
         MatIndex const& mi_;
         std::array<std::vector<V>, 2> res_;
+        bool twin_ = false;                                             // the current group's Black-to-move values: its twin's
 
 public:
         explicit ArraySink(MatIndex const& mi) : mi_(mi) { for (auto& r : res_) r.assign(mi.size, 0); }
-        void begin_group(std::size_t, Group const&) override {}
-        void put(int side, std::uint64_t, Pos const& p, V value) override { res_[std::size_t(side)][mi_.index(p)] = value; }
+        void begin_group(std::size_t, Group const& g) override { twin_ = g.twin >= 0; }
+        void put(int side, std::uint64_t, Pos const& p, V value) override
+        {
+                if (side == 1 && twin_) res_[0][mi_.index(mirror(p))] = value;
+                else res_[std::size_t(side)][mi_.index(p)] = value;
+        }
         void end_group() override {}
         V read(int side, Pos const& p) const override { return res_[std::size_t(side)][mi_.index(p)]; }
         V at(int side, std::uint64_t slot) const override { return res_[std::size_t(side)][slot]; }
 };
+
+// one group per configuration, in index order (groups_of by configuration): group k is configuration k, at slots
+// [k K, (k + 1) K) of the material's index on either side, so the group-order files are the material's tables in slot
+// order (not with the dual order, which renumbers a side)
+inline bool contiguous_groups(MatIndex const& mi, std::vector<Group> const& groups)
+{
+        if (dual_side(0) || dual_side(1) || groups.size() != mi.men) return false;
+        for (std::size_t k = 0; k < groups.size(); ++k)
+                if (groups[k].all || groups[k].only != k) return false;
+        return true;
+}
 
 template<class V>
 class GroupSink final : public DepthSink<V>
@@ -691,11 +773,19 @@ class GroupSink final : public DepthSink<V>
         std::uint64_t total_ = 0;
         std::size_t k_ = 0;
         std::array<std::vector<V>, 2> buf_;                  // the current group, both sides to move
+        bool slots_ = false;                                 // group order is slot order (contiguous_groups)
+
+        V const* data(int side) const { return reinterpret_cast<V const*>(file_[std::size_t(side)].data()); }
+        V read_in(std::size_t k, int side, Pos const& p) const
+        {
+                if (!done_[k]) return 0;
+                return data(side)[gbase_[k] + groups_[k].index(p)];
+        }
 
 public:
         GroupSink(std::string const& dir, Material c, MatIndex const& mi, std::vector<Group> const& groups)
         :
-                c_(c), mi_(mi), groups_(groups), find_(groups), done_(groups.size(), 0)
+                c_(c), mi_(mi), groups_(groups), find_(groups), done_(groups.size(), 0), slots_(contiguous_groups(mi, groups))
         {
                 for (std::size_t k = 0; k < groups.size(); ++k) {
                         gbase_.push_back(total_);
@@ -732,16 +822,31 @@ public:
                 done_[k_] = 1;
         }
 
-        V read(int side, Pos const& p) const override
+        void twin_group(std::size_t k, Group const& g) override      // its twin's values, mirrored, in its own place
         {
-                std::size_t const k = find_(groups_, p);
-                if (k >= groups_.size() || !done_[k]) return 0;
-                return reinterpret_cast<V const*>(file_[std::size_t(side)].data())[gbase_[k] + groups_[k].index(p)];
+                begin_group(k, g);
+                std::size_t const t = std::size_t(g.twin);
+                for (int side : { 0, 1 })
+                        for (std::uint64_t q = 0; q < g.P; ++q) buf_[std::size_t(side)][q] = read_in(t, 1 - side, mirror(g.pos(q, side)));
+                end_group();
         }
 
-        V at(int side, std::uint64_t slot) const override  // un-rank the slot, then read its group
+        V read(int side, Pos const& p) const override
         {
-                Pos p;
+                std::size_t const k = slots_ ? std::size_t(mi_.men_index(p.m[0], p.m[1])) : find_(groups_, p);
+                if (k >= groups_.size()) return 0;
+                if (!done_[k]) {        // a twin is copied in its own turn, but its values are known with its partner's
+                        std::ptrdiff_t const t = groups_[k].twin;       // (one-sided: a Black-to-move lookup can reach it early)
+                        return t >= 0 && done_[std::size_t(t)] ? read_in(std::size_t(t), 1 - side, mirror(p)) : V(0);
+                }
+                if (slots_) return data(side)[k * mi_.kings() + mi_.king_index(p)];     // configuration k at slots [k K, (k + 1) K)
+                return read_in(k, side, p);
+        }
+
+        V at(int side, std::uint64_t slot) const override
+        {
+                if (slots_) return done_[slot / mi_.kings()] ? data(side)[slot] : V(0);
+                Pos p;                                                  // un-rank the slot, then read its group
                 mi_.pos(slot, side, p);
                 return read(side, p);
         }

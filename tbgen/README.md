@@ -101,8 +101,18 @@ Boost.Hash2, computed page by page) of every byte before them, the same as `xxhs
 
 A material that is its own colour mirror (the same men and the same kings on both sides, e.g. `12-06-06-03-03`) has one
 sub-table per file, White to move: with Black to move a position is its mirror image with White to move, and every
-reader mirrors it first. Its build uses one table for both sides (the material solved whole). `EGDB_TWO_SIDED` in the
-environment keeps both sides.
+reader mirrors it first. Its build uses one table for both sides (the material solved whole). By `tempi` or
+`configuration` its groups come in twins: a group's Black-to-move positions are the mirror images of the White-to-move
+positions of the group with the two tempi swapped (by configuration, the men mirrored too), so solving one solves both
+and the twin is skipped (`pair_twins`). `EGDB_TWO_SIDED` in the environment keeps both sides.
+
+**Index order is build order.** A material's index is its men index times the king placements plus the king index;
+the men index ranks the white men (colex), then the black men among the free squares counted down from the end of
+the white men's block. A white man moves to a lower square (a lower rank, an earlier block) and a black man to a higher
+one (a higher colex rank, a lower index in the block), so every man move lowers the men index. By `configuration` the
+groups are the configurations in index order: the group files are the material's own tables in slot order, a lookup
+reads its slot, and a twin is copied into its place when its turn comes. This needs the squares numbered row by row
+from White's promotion row (a `static_assert` at `MatIndex`), whatever the move generator's padded embedding.
 
 Only dtm is built for now. dtc and dtz need only the outcome of the materials their moves lead into (every move out
 of a material is a goal move there), which the `.wdl` files hold; their own probe files are not defined yet.

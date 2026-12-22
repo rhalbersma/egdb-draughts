@@ -347,6 +347,14 @@ public:
         }
         void begin_group(std::size_t, Group const& g) override { twin_ = g.twin >= 0; }
         void end_group() override {}
+        // the planes as the engine's byte cells, when a cell's index is its slot: the whole material one group, no dual
+        // order, and a plane per table (one table: a one-sided material solved in one; two: both sides stored). The
+        // engine then finalises each cell in place (put_slot over the cell it has just read)
+        std::array<std::uint8_t*, 2> lend(Group const& g, int tables) const
+        {
+                if (!g.all || g.P != size_ || dual_side(0) || dual_side(1) || tables != (one_ ? 1 : 2)) return {};
+                return { map_[0], map_[1] };
+        }
         void put_slot(int side, std::uint64_t i, std::uint16_t v)
         {
                 if (one_ && side == 1) return;                  // a loop that still solves both sides: the same values again
@@ -902,6 +910,19 @@ inline thread_local std::uint64_t wins_new = 0;                 // per thread: o
 enum class Dir { retro, forward };
 }
 
+// zstd with one context per thread, made once: ZSTD_compress and ZSTD_decompress make and free a context per call,
+// a cost that a small group (a configuration, a few dozen positions) pays per block in pass 0 and per sweep
+std::size_t zcompress(void* dst, std::size_t cap, void const* src, std::size_t n, int level)
+{
+        thread_local std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> const cx(ZSTD_createCCtx(), &ZSTD_freeCCtx);
+        return ZSTD_compressCCtx(cx.get(), dst, cap, src, n, level);
+}
+std::size_t zdecompress(void* dst, std::size_t cap, void const* src, std::size_t n)
+{
+        thread_local std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> const dx(ZSTD_createDCtx(), &ZSTD_freeDCtx);
+        return ZSTD_decompressDCtx(dx.get(), dst, cap, src, n);
+}
+
 bool g_rtb = false;
 
 template<class ExecutionPolicy>
@@ -1028,7 +1049,7 @@ void solve_group_rtb(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPo
                         if (!sdepth.empty()) {
                                 auto& z = snapz[col][lo0 / block_size];
                                 z.resize(ZSTD_compressBound(sdepth.size() * 2));
-                                z.resize(ZSTD_compress(z.data(), z.size(), sdepth.data(), sdepth.size() * 2, 1));
+                                z.resize(zcompress(z.data(), z.size(), sdepth.data(), sdepth.size() * 2, 1));
                                 snap_bytes.fetch_add(z.size(), std::memory_order_relaxed);
                         }
                 });
@@ -1096,7 +1117,7 @@ void solve_group_rtb(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPo
                                 if (!any) return;
                                 auto& z = sn.chunk[std::size_t(col) * NB + lo / block_size];
                                 z.resize(ZSTD_compressBound(hi - lo));
-                                z.resize(ZSTD_compress(z.data(), z.size(), stage.data(), hi - lo, 1));
+                                z.resize(zcompress(z.data(), z.size(), stage.data(), hi - lo, 1));
                         });
                 base = nb;
                 snaps.push_back(std::move(sn));
@@ -1149,7 +1170,7 @@ void solve_group_rtb(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPo
                         bool sb = false;
                         if (read_snap && (snap_mask[col][lo / block_size][std::size_t(dw % 256) / 64] >> (dw % 64) & 1)) {
                                 auto const& z = snapz[col][lo / block_size];
-                                std::size_t const r = ZSTD_decompress(sbuf, (hi - lo) * 2, z.data(), z.size());
+                                std::size_t const r = zdecompress(sbuf, (hi - lo) * 2, z.data(), z.size());
                                 if (ZSTD_isError(r)) { std::cerr << "zstd: " << ZSTD_getErrorName(r) << std::endl; std::abort(); }
                                 sb = true;
                         }
@@ -1214,7 +1235,7 @@ void solve_group_rtb(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPo
                                 auto const& z = sn.chunk[std::size_t(col) * NB + lo / block_size];
                                 if (z.empty()) continue;
                                 std::array<std::uint8_t, block_size> stage{};
-                                std::size_t const r = ZSTD_decompress(stage.data(), hi - lo, z.data(), z.size());
+                                std::size_t const r = zdecompress(stage.data(), hi - lo, z.data(), z.size());
                                 if (ZSTD_isError(r)) { std::cerr << "zstd: " << ZSTD_getErrorName(r) << std::endl; std::abort(); }
                                 for (std::uint64_t j = 0; j < hi - lo; ++j) {
                                         std::uint8_t const c = stage[j];
@@ -1298,13 +1319,19 @@ struct Codec {
 // cells of a block holding one of 8 codes: handle(q); und: its UNKNOWN and CHANGED cells counted), same_cells (two
 // views of the same cells: a material that is its own colour mirror, solved in one table)
 //
-// Byte cells: one vector, a view a span over its cells
+// Byte cells: one vector, a view a span over its cells; or tables lent by the bytes sink (its planes, the material's
+// final bytes: the output then finalises each cell in place, and the build holds one byte per position and side)
 struct Bytes {
         static constexpr int bits = 8;
         std::uint64_t P;
         std::vector<std::uint8_t> t;
+        std::array<std::uint8_t*, 2> lent{};
         Bytes(std::uint64_t p, std::uint8_t init, int tables = 2) : P(p), t(std::uint64_t(tables) * p, init) {}
-        std::size_t bytes() const { return t.size(); }
+        Bytes(std::uint64_t p, std::uint8_t init, std::array<std::uint8_t*, 2> planes, int tables) : P(p), lent(planes)
+        {
+                for (int k = 0; k < tables; ++k) std::fill(std::execution::par_unseq, planes[std::size_t(k)], planes[std::size_t(k)] + p, init);
+        }
+        std::size_t bytes() const { return lent[0] ? std::size_t(P) * (lent[1] ? 2 : 1) : t.size(); }
         struct View {
                 std::span<std::uint8_t> s;
                 std::uint8_t get(std::uint64_t q) const { return std::atomic_ref<std::uint8_t>(s[q]).load(std::memory_order_relaxed); }
@@ -1338,7 +1365,11 @@ struct Bytes {
                         for (; q < hi; ++q) one(q);
                 }
         };
-        View table(int k) { return { std::span<std::uint8_t>(t).subspan(std::uint64_t(k) * P, P) }; }
+        View table(int k)
+        {
+                if (lent[0]) return { std::span<std::uint8_t>(lent[std::size_t(k)], P) };
+                return { std::span<std::uint8_t>(t).subspan(std::uint64_t(k) * P, P) };
+        }
 };
 
 // a view of a store of 4- or 3-bit cells (they cannot be a span): the store and the side's first cell
@@ -1526,7 +1557,13 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         // cells a depth is acted on once: White's sweep checks the candidates and acts on the losses of its depth,
         // Black's lets the wins of its depth mark candidates
         bool const sym = one_sided(g.mi->c) && g.all && par && ord && Cells::bits == 8 && dynamic_cast<ByteSink*>(&sink) != nullptr;
-        Cells store(P, UNKNOWN, sym ? 1 : 2);
+        ByteSink* const bytes_sink = dynamic_cast<ByteSink*>(&sink);
+        std::array<std::uint8_t*, 2> lent{};
+        if constexpr (std::is_same_v<Cells, eng::Bytes>) if (bytes_sink && ord) lent = bytes_sink->lend(g, sym ? 1 : 2);
+        Cells store = [&]() -> Cells {
+                if constexpr (std::is_same_v<Cells, eng::Bytes>) if (lent[0]) return Cells(P, UNKNOWN, lent, sym ? 1 : 2);
+                return Cells(P, UNKNOWN, sym ? 1 : 2);
+        }();
         struct Place { Pos p; std::uint64_t gp; };              // a position and its index in the group
         struct Table {
                 typename Cells::View cells;
@@ -1676,7 +1713,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         if (!sdepth.empty()) {
                                 auto& z = snapz[col][lo0 / block_size];
                                 char buf[ZSTD_COMPRESSBOUND(2 * block_size)];           // exact size: no spare capacity kept
-                                z.assign(buf, buf + ZSTD_compress(buf, sizeof buf, sdepth.data(), sdepth.size() * 2, 1));
+                                z.assign(buf, buf + zcompress(buf, sizeof buf, sdepth.data(), sdepth.size() * 2, 1));
                                 snap_bytes.fetch_add(z.size(), std::memory_order_relaxed);
                         }
                 });
@@ -1768,7 +1805,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 if (!any) return;
                                 auto& z = sn.chunk[std::size_t(col) * NB + lo / block_size];
                                 char buf[ZSTD_COMPRESSBOUND(block_size)];
-                                z.len = std::uint32_t(ZSTD_compress(buf, sizeof buf, stage.data(), hi - lo, 1));
+                                z.len = std::uint32_t(zcompress(buf, sizeof buf, stage.data(), hi - lo, 1));
                                 z.off = snap_end.fetch_add(z.len, std::memory_order_relaxed);
                                 if (!snap.write_at(buf, z.len, z.off)) { std::cerr << "snapshot: write failed (scratch space?)" << std::endl; std::exit(1); }
                                 snap_bytes.fetch_add(z.len, std::memory_order_relaxed);
@@ -1829,7 +1866,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 auto const has = [&](int d) { return d >= 1 && (mk[std::size_t(d % 256) / 64] >> (d % 64) & 1) != 0; };
                                 if (has(dw1) || has(dw2)) {
                                         auto const& z = snapz[col][lo / block_size];
-                                        std::size_t const r = ZSTD_decompress(sbuf, (hi - lo) * 2, z.data(), z.size());
+                                        std::size_t const r = zdecompress(sbuf, (hi - lo) * 2, z.data(), z.size());
                                         if (ZSTD_isError(r)) { std::cerr << "zstd: " << ZSTD_getErrorName(r) << std::endl; std::abort(); }
                                         sb = true;
                                 }
@@ -1916,7 +1953,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 std::array<std::uint8_t, block_size> stage{};
                                 char buf[ZSTD_COMPRESSBOUND(block_size)];
                                 if (!snap.read_at(buf, z.len, z.off)) { std::cerr << "snapshot: read failed" << std::endl; std::exit(1); }
-                                std::size_t const r = ZSTD_decompress(stage.data(), hi - lo, buf, z.len);
+                                std::size_t const r = zdecompress(stage.data(), hi - lo, buf, z.len);
                                 if (ZSTD_isError(r)) { std::cerr << "zstd: " << ZSTD_getErrorName(r) << std::endl; std::abort(); }
                                 for (std::uint64_t j = 0; j < hi - lo; ++j) {
                                         if (stage[j] == 0) continue;
@@ -1939,7 +1976,8 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 } else if (c == PAWN_WIN || c == WIN_LATER || c == LOSS_LATER || c == CHANGED) left.fetch_add(1, std::memory_order_relaxed);
                                 else if (Z.won(c)) v = win(Z.win_depth(c) + base);
                                 else if (Z.lost(c)) v = loss(Z.loss_depth(c) + base);
-                                if (v != 0) sink.put(t.stm, q, t.at(q), v);
+                                if (lent[0]) bytes_sink->put_slot(t.stm, q, v);       // in place: cell q is slot q (a draw too: its cell held a code)
+                                else if (v != 0) sink.put(t.stm, q, t.at(q), v);
                         }
                 });
         if (left.load() != 0) { std::cerr << "engine: " << left.load() << " positions left undecided or without a value" << std::endl; std::abort(); }
@@ -2679,7 +2717,7 @@ void solve_group_wdlz(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionP
                         if (depth < 0) return;
                         auto& z = seg.chunk[lo / block_size];
                         z.resize(ZSTD_compressBound(sizeof bits));
-                        z.resize(ZSTD_compress(z.data(), z.size(), bits.data(), sizeof bits, 1));
+                        z.resize(zcompress(z.data(), z.size(), bits.data(), sizeof bits, 1));
                         log_bytes.fetch_add(z.size(), std::memory_order_relaxed);
                 });
                 if (depth >= 0 && any.load()) log.push_back(std::move(seg));
@@ -2731,7 +2769,7 @@ void solve_group_wdlz(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionP
                         for (std::uint32_t k : covers[col][b]) {
                                 std::array<std::uint64_t, block_size / 64> bits{};
                                 auto const& z = log[k].chunk[b];
-                                std::size_t const r = ZSTD_decompress(bits.data(), sizeof bits, z.data(), z.size());
+                                std::size_t const r = zdecompress(bits.data(), sizeof bits, z.data(), z.size());
                                 if (ZSTD_isError(r)) { std::cerr << "zstd: " << ZSTD_getErrorName(r) << std::endl; std::abort(); }
                                 for (std::size_t w = 0; w < bits.size(); ++w)
                                         for (std::uint64_t m = bits[w]; m != 0; m &= m - 1)
@@ -2988,7 +3026,10 @@ MemoryNeed memory_need(Material c)
         // and side to move counted); the scan mode's value array; the groups' own memory (MemoryNeed::meta)
         // the engine: the table (bits per cell) and its snapshots (compressed; an eighth of a byte per cell allowed), and
         // for 2 bits the queue of wins (it starts below 1 change in 8 cells, 8 bytes each)
-        std::uint64_t const engine = (T * std::uint64_t(g_eng.bits) + 7) / 8 + T / 8 + (g_eng.bits == 2 ? T : 0);
+        // The table is the bytes sink's planes when they are lent (ByteSink::lend: the material one group, byte cells, no
+        // dual order), then counted once, in sink_bytes
+        bool const lent = g_engine && g_byte_sink && g_eng.bits == 8 && g_eng.ordered && groups.size() == 1 && g_dual_index == 0 && (!one || one_table);
+        std::uint64_t const engine = (lent ? 0 : (T * std::uint64_t(g_eng.bits) + 7) / 8) + T / 8 + (g_eng.bits == 2 ? T : 0);
         std::uint64_t const transient = g_engine ? engine : g_cell8 ? T + 12 * T : 10 * ((T + 63) / 64) * 8 + 12 * T + (g_frontier ? 0 : 2 * T);
         // the probe files at the end, a sub-table at a time (rpvf::pair_wide): RePair's tables (96 MB) and a table of
         // 64 MB per thread, its sequence (a byte per position), the don't-care bits, the pages of the sub-table (at

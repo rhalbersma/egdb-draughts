@@ -347,12 +347,13 @@ public:
         }
         void begin_group(std::size_t, Group const& g) override { twin_ = g.twin >= 0; }
         void end_group() override {}
-        // the planes as the engine's byte cells, when a cell's index is its slot: the whole material one group, no dual
-        // order, and a plane per table (one table: a one-sided material solved in one; two: both sides stored). The
-        // engine then finalises each cell in place (put_slot over the cell it has just read)
+        // the planes as the engine's byte cells, when a cell's index is its slot: the whole material one group (all, or
+        // a listed group of the one configuration of a material without men: dtz, whose man moves are exits, and the
+        // finer granularities), no dual order, and a plane per table (one table: a one-sided material solved in one;
+        // two: both sides stored). The engine then finalises each cell in place (put_slot over the cell it has just read)
         std::array<std::uint8_t*, 2> lend(Group const& g, int tables) const
         {
-                if (!g.all || g.P != size_ || dual_side(0) || dual_side(1) || tables != (one_ ? 1 : 2)) return {};
+                if (!(g.all || g.configurations() == 1) || g.P != size_ || dual_side(0) || dual_side(1) || tables != (one_ ? 1 : 2)) return {};
                 return { map_[0], map_[1] };
         }
         void put_slot(int side, std::uint64_t i, std::uint16_t v)
@@ -3018,7 +3019,7 @@ MemoryNeed memory_need(Material c)
         m.slots = mi.size;
         for (auto const& g : groups) m.add(g);
         // a one-sided material: one side's positions; one table in the engine when it is solved whole (see solve_group_engine)
-        bool const one = one_sided(c), one_table = one && g_engine && g_byte_sink && g_metric == Metric::dtm && g_eng.bits == 8 && groups.size() == 1;
+        bool const one = one_sided(c), one_table = one && g_engine && g_byte_sink && g_metric == Metric::dtm && g_eng.bits == 8 && groups.size() == 1 && groups[0].all;
         if (one) m.positions = m.slots;
         std::uint64_t const T = (one_table ? 1 : 2) * m.max_group;
         // 10 bit planes (has a move inside, every exit loses, exits lost by now, won, lost, four frontiers, candidates); the level
@@ -3028,7 +3029,8 @@ MemoryNeed memory_need(Material c)
         // for 2 bits the queue of wins (it starts below 1 change in 8 cells, 8 bytes each)
         // The table is the bytes sink's planes when they are lent (ByteSink::lend: the material one group, byte cells, no
         // dual order), then counted once, in sink_bytes
-        bool const lent = g_engine && g_byte_sink && g_eng.bits == 8 && g_eng.ordered && groups.size() == 1 && g_dual_index == 0 && (!one || one_table);
+        bool const whole = groups.size() == 1 && (groups[0].all || groups[0].configurations() == 1) && groups[0].P == mi.size;
+        bool const lent = g_engine && g_byte_sink && g_eng.bits == 8 && g_eng.ordered && whole && g_dual_index == 0 && (!one || one_table);
         std::uint64_t const engine = (lent ? 0 : (T * std::uint64_t(g_eng.bits) + 7) / 8) + T / 8 + (g_eng.bits == 2 ? T : 0);
         std::uint64_t const transient = g_engine ? engine : g_cell8 ? T + 12 * T : 10 * ((T + 63) / 64) * 8 + 12 * T + (g_frontier ? 0 : 2 * T);
         // the probe files at the end, a sub-table at a time (rpvf::pair_wide): RePair's tables (96 MB) and a table of

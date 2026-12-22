@@ -441,14 +441,22 @@ struct Group {
         }
 
         // the index update: the local index of p (at local index g) with one of side's kings moved from a to b (dense
-        // squares). The men stay, so the configuration and the free squares stay: only the king index is recomputed
+        // squares). The men stay, so the configuration and the free squares stay: only the king index is recomputed.
+        // A king of the low-order set (Black's, White's in the dual order) leaves the high-order set and so the low set's
+        // domain as they are: only its own term changes. A king of the high-order set changes the low set's domain too
+        // (its free squares), and both terms are recomputed
         std::uint64_t king_moved(Pos const& p, std::uint64_t g, int side, int a, int b) const
         {
                 bitboard k[2] = { p.k[0], p.k[1] };
                 k[side].erase(std::size_t(a));
                 k[side].insert(std::size_t(b));
-                if (dual(p.stm)) return g - g % K + mi->king_index_dual(FULL - p.m[0] - p.m[1], k[0], k[1]);
-                return g - g % K + mi->king_index(FULL - p.m[0] - p.m[1], k[0], k[1]);
+                bitboard const free = FULL - p.m[0] - p.m[1];
+                if (dual(p.stm)) {
+                        if (side == 0) return g - g % mi->nkd2 + rank_in(k[0], free - p.k[1]);
+                        return g - g % K + mi->king_index_dual(free, k[0], k[1]);
+                }
+                if (side == 1) return g - g % mi->nk2 + rank_in(k[1], free - p.k[0]);
+                return g - g % K + mi->king_index(free, k[0], k[1]);
         }
 };
 

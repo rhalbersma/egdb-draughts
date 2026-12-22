@@ -902,6 +902,19 @@ inline thread_local std::uint64_t wins_new = 0;                 // per thread: o
 enum class Dir { retro, forward };
 }
 
+// zstd with one context per thread, made once: ZSTD_compress and ZSTD_decompress make and free a context per call,
+// a cost that a small group (a configuration, a few dozen positions) pays per block in pass 0 and per sweep
+std::size_t zcompress(void* dst, std::size_t cap, void const* src, std::size_t n, int level)
+{
+        thread_local std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> const cx(ZSTD_createCCtx(), &ZSTD_freeCCtx);
+        return ZSTD_compressCCtx(cx.get(), dst, cap, src, n, level);
+}
+std::size_t zdecompress(void* dst, std::size_t cap, void const* src, std::size_t n)
+{
+        thread_local std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> const dx(ZSTD_createDCtx(), &ZSTD_freeDCtx);
+        return ZSTD_decompressDCtx(dx.get(), dst, cap, src, n);
+}
+
 bool g_rtb = false;
 
 template<class ExecutionPolicy>
@@ -1028,7 +1041,7 @@ void solve_group_rtb(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPo
                         if (!sdepth.empty()) {
                                 auto& z = snapz[col][lo0 / block_size];
                                 z.resize(ZSTD_compressBound(sdepth.size() * 2));
-                                z.resize(ZSTD_compress(z.data(), z.size(), sdepth.data(), sdepth.size() * 2, 1));
+                                z.resize(zcompress(z.data(), z.size(), sdepth.data(), sdepth.size() * 2, 1));
                                 snap_bytes.fetch_add(z.size(), std::memory_order_relaxed);
                         }
                 });
@@ -1096,7 +1109,7 @@ void solve_group_rtb(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPo
                                 if (!any) return;
                                 auto& z = sn.chunk[std::size_t(col) * NB + lo / block_size];
                                 z.resize(ZSTD_compressBound(hi - lo));
-                                z.resize(ZSTD_compress(z.data(), z.size(), stage.data(), hi - lo, 1));
+                                z.resize(zcompress(z.data(), z.size(), stage.data(), hi - lo, 1));
                         });
                 base = nb;
                 snaps.push_back(std::move(sn));
@@ -1149,7 +1162,7 @@ void solve_group_rtb(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPo
                         bool sb = false;
                         if (read_snap && (snap_mask[col][lo / block_size][std::size_t(dw % 256) / 64] >> (dw % 64) & 1)) {
                                 auto const& z = snapz[col][lo / block_size];
-                                std::size_t const r = ZSTD_decompress(sbuf, (hi - lo) * 2, z.data(), z.size());
+                                std::size_t const r = zdecompress(sbuf, (hi - lo) * 2, z.data(), z.size());
                                 if (ZSTD_isError(r)) { std::cerr << "zstd: " << ZSTD_getErrorName(r) << std::endl; std::abort(); }
                                 sb = true;
                         }
@@ -1214,7 +1227,7 @@ void solve_group_rtb(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPo
                                 auto const& z = sn.chunk[std::size_t(col) * NB + lo / block_size];
                                 if (z.empty()) continue;
                                 std::array<std::uint8_t, block_size> stage{};
-                                std::size_t const r = ZSTD_decompress(stage.data(), hi - lo, z.data(), z.size());
+                                std::size_t const r = zdecompress(stage.data(), hi - lo, z.data(), z.size());
                                 if (ZSTD_isError(r)) { std::cerr << "zstd: " << ZSTD_getErrorName(r) << std::endl; std::abort(); }
                                 for (std::uint64_t j = 0; j < hi - lo; ++j) {
                                         std::uint8_t const c = stage[j];
@@ -1676,7 +1689,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                         if (!sdepth.empty()) {
                                 auto& z = snapz[col][lo0 / block_size];
                                 char buf[ZSTD_COMPRESSBOUND(2 * block_size)];           // exact size: no spare capacity kept
-                                z.assign(buf, buf + ZSTD_compress(buf, sizeof buf, sdepth.data(), sdepth.size() * 2, 1));
+                                z.assign(buf, buf + zcompress(buf, sizeof buf, sdepth.data(), sdepth.size() * 2, 1));
                                 snap_bytes.fetch_add(z.size(), std::memory_order_relaxed);
                         }
                 });
@@ -1768,7 +1781,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 if (!any) return;
                                 auto& z = sn.chunk[std::size_t(col) * NB + lo / block_size];
                                 char buf[ZSTD_COMPRESSBOUND(block_size)];
-                                z.len = std::uint32_t(ZSTD_compress(buf, sizeof buf, stage.data(), hi - lo, 1));
+                                z.len = std::uint32_t(zcompress(buf, sizeof buf, stage.data(), hi - lo, 1));
                                 z.off = snap_end.fetch_add(z.len, std::memory_order_relaxed);
                                 if (!snap.write_at(buf, z.len, z.off)) { std::cerr << "snapshot: write failed (scratch space?)" << std::endl; std::exit(1); }
                                 snap_bytes.fetch_add(z.len, std::memory_order_relaxed);
@@ -1829,7 +1842,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 auto const has = [&](int d) { return d >= 1 && (mk[std::size_t(d % 256) / 64] >> (d % 64) & 1) != 0; };
                                 if (has(dw1) || has(dw2)) {
                                         auto const& z = snapz[col][lo / block_size];
-                                        std::size_t const r = ZSTD_decompress(sbuf, (hi - lo) * 2, z.data(), z.size());
+                                        std::size_t const r = zdecompress(sbuf, (hi - lo) * 2, z.data(), z.size());
                                         if (ZSTD_isError(r)) { std::cerr << "zstd: " << ZSTD_getErrorName(r) << std::endl; std::abort(); }
                                         sb = true;
                                 }
@@ -1916,7 +1929,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 std::array<std::uint8_t, block_size> stage{};
                                 char buf[ZSTD_COMPRESSBOUND(block_size)];
                                 if (!snap.read_at(buf, z.len, z.off)) { std::cerr << "snapshot: read failed" << std::endl; std::exit(1); }
-                                std::size_t const r = ZSTD_decompress(stage.data(), hi - lo, buf, z.len);
+                                std::size_t const r = zdecompress(stage.data(), hi - lo, buf, z.len);
                                 if (ZSTD_isError(r)) { std::cerr << "zstd: " << ZSTD_getErrorName(r) << std::endl; std::abort(); }
                                 for (std::uint64_t j = 0; j < hi - lo; ++j) {
                                         if (stage[j] == 0) continue;
@@ -2679,7 +2692,7 @@ void solve_group_wdlz(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionP
                         if (depth < 0) return;
                         auto& z = seg.chunk[lo / block_size];
                         z.resize(ZSTD_compressBound(sizeof bits));
-                        z.resize(ZSTD_compress(z.data(), z.size(), bits.data(), sizeof bits, 1));
+                        z.resize(zcompress(z.data(), z.size(), bits.data(), sizeof bits, 1));
                         log_bytes.fetch_add(z.size(), std::memory_order_relaxed);
                 });
                 if (depth >= 0 && any.load()) log.push_back(std::move(seg));
@@ -2731,7 +2744,7 @@ void solve_group_wdlz(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionP
                         for (std::uint32_t k : covers[col][b]) {
                                 std::array<std::uint64_t, block_size / 64> bits{};
                                 auto const& z = log[k].chunk[b];
-                                std::size_t const r = ZSTD_decompress(bits.data(), sizeof bits, z.data(), z.size());
+                                std::size_t const r = zdecompress(bits.data(), sizeof bits, z.data(), z.size());
                                 if (ZSTD_isError(r)) { std::cerr << "zstd: " << ZSTD_getErrorName(r) << std::endl; std::abort(); }
                                 for (std::size_t w = 0; w < bits.size(); ++w)
                                         for (std::uint64_t m = bits[w]; m != 0; m &= m - 1)

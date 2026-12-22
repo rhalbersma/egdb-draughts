@@ -329,6 +329,10 @@ template<std::uint64_t B = block_size, class ExecutionPolicy, class F>
 void for_blocks(ExecutionPolicy&& policy, std::uint64_t n, F&& f)
 {
         static_assert(B > 0 && B % (8 * cache_line) == 0, "for_blocks: a block covers whole cache lines of every bit plane");
+        if (n <= B) {           // one block: run it here. A parallel std::for_each over one element still dispatches to
+                if (n > 0) f(std::uint64_t(0), n);      // the thread pool and waits, a cost per call that a fine group
+                return;                                 // (a configuration: a sweep per ply) pays thousands of times
+        }
         std::vector<std::uint64_t> starts;
         for (std::uint64_t s = 0; s < n; s += B) starts.push_back(s);
         auto const run = [&](std::uint64_t s) { f(s, std::min(n, s + B)); };

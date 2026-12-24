@@ -3,14 +3,14 @@
 //    (See accompanying file LICENSE_1_0.txt or copy at
 //          http://www.boost.org/LICENSE_1_0.txt)
 
-// tbgen: Syzygy style builds (after R. de Man's rtbgen, the "regular" chess tablebase generator) for draughts, two-sided,
-// for three metrics, with the per-material index of thompson86 (src/materials_6x6.hpp). Built once per rules
-// (international draughts, or English checkers with -DEGDB_6X6_CHECKERS=1), objective (-DEGDB_OBJECTIVE, below) and
-// board (see src/egdb_6x6.cpp: EGDB_WIDTH, EGDB_HEIGHT), and named as GCC names its cross compilers:
-// <rules>[-<objective>]-<board>-tbgen (CMake: international-6x6-tbgen, checkers-giveaway-6x6-tbgen,
-// international-10x10-tbgen, ...); `tbgen board` prints the board, the rules and the objective. Below, `tbgen` stands
-// for any of them. The value of
-// a position, for the side to move:
+// tbgen: two-sided builds of draughts databases, by the method of the Syzygy tablebases for chess: the passes follow
+// those of Ronald de Man's generator rtbgen, and share its vocabulary; none of its code is used. Three metrics, with
+// the per-material index of thompson86 (src/materials_6x6.hpp). Built once per rules (international draughts, or
+// English checkers with -DEGDB_6X6_CHECKERS=1), objective (-DEGDB_OBJECTIVE, below) and board (see src/egdb_6x6.cpp:
+// EGDB_WIDTH, EGDB_HEIGHT), and named as GCC names its cross compilers: <rules>[-<objective>]-<board>-tbgen (CMake:
+// international-6x6-tbgen, checkers-giveaway-6x6-tbgen, international-10x10-tbgen, ...); `tbgen board` prints the
+// board, the rules and the objective. Below, `tbgen` stands for any of them. The value of a position, for the side to
+// move:
 //   0          draw
 //   2n + 2     win in n plies (n >= 1; giveaway n >= 0, 0: no move)
 //   2n + 1     loss in n plies (n >= 0; 0: no move)
@@ -793,14 +793,16 @@ void solve_group_cell8(Group const& g, DepthSink<std::uint16_t>& sink, Execution
 // rtbgen's iteration (Ronald de Man's DTZ50 generator) carried over to DTM: one byte per position in each colour
 // (table_w, table_b), one sweep per ply over one colour (white at even plies, black at odd), the loss depth computed
 // from the successors' codes, and rtbgen's tbl dispatch on the code. The codes are rtbgenp's (his generator with pawns;
-// our men are his pawns), his names and values, in his order: wins from the bottom up, losses from the top down:
+// our men are his pawns), his values and order, and his names but for his PAWN_WIN and PAWN_DRAW: here any move out of
+// the group can win or draw, a promotion as well as a man move, hence EXIT_WIN and EXIT_DRAW. Wins from the bottom up,
+// losses from the top down:
 //   CAPT_WIN    1           (not used: a capture win has a depth here, a WIN_IN_ONE + k)
-//   PAWN_WIN    2           a man move out of the group wins and moves inside remain: a provisional win, its depth in
+//   EXIT_WIN    2           a move out of the group wins and moves inside remain: a provisional win, its depth in
 //                           the snapshot (below); a faster win replaces it
 //   WIN_IN_ONE + k          a win in 2k + 1 plies (3 ... 125: 245 plies)
 //   MATE - k                a loss in 2k plies (249 ... 126: 246 plies; MATE: no moves)
 //   CAPT_DRAW   0xfa        decided in pass 0 as a draw (all its moves leave the group)
-//   PAWN_DRAW   0xfb        undecided, cannot lose: a man move out of the group draws
+//   EXIT_DRAW   0xfb        undecided, cannot lose: a move out of the group draws
 //   CAPT_CLOSS  0xfc        (not used: no 50-move rule)
 //   CHANGED     0xfd        a loss candidate
 //   UNKNOWN     0xfe        undecided; a draw at the end
@@ -817,20 +819,20 @@ void solve_group_cell8(Group const& g, DepthSink<std::uint16_t>& sink, Execution
 //   a loss of the sweep's even depth (p or p - 1), written by pass 0 or by an early check: its predecessors won
 //                    (rtbgen's tbl[MATE] = 3 and mark_win_in_1, at any depth)
 //   a win of the sweep's odd depth (p or p - 1): its predecessors UNKNOWN -> CHANGED (rtbgen's mark_changed); and a
-//                    PAWN_WIN of that depth becomes a WIN_IN_ONE + k (it is final now) and does the same
+//                    EXIT_WIN of that depth becomes a WIN_IN_ONE + k (it is final now) and does the same
 // So every loss marks its predecessors exactly once, at its ply, and a win written then is final: a faster one comes
-// from a shallower loss, marked at an earlier ply. The win marking writes only over UNKNOWN, CHANGED, PAWN_DRAW and
-// PAWN_WIN; no win is ever replaced. That is what makes the unmoves safe without a test of compulsory capture: a
+// from a shallower loss, marked at an earlier ply. The win marking writes only over UNKNOWN, CHANGED, EXIT_DRAW and
+// EXIT_WIN; no win is ever replaced. That is what makes the unmoves safe without a test of compulsory capture: a
 // position with a capture (decided in pass 0) can turn up as a predecessor, but it holds a decided code. A check
-// never needs a PAWN_WIN's depth: a PAWN_WIN still in the table is no opened win yet (its own sweep, earlier, would
+// never needs an EXIT_WIN's depth: an EXIT_WIN still in the table is no opened win yet (its own sweep, earlier, would
 // have made it a WIN).
 //
-// The snapshot: pass 0 writes the depths of its PAWN_WINs per colour and per block of the sweeps (one byte per
+// The snapshot: pass 0 writes the depths of its EXIT_WINs per colour and per block of the sweeps (one byte per
 // position, zstd), with a mask of the depths in each block; the sweep of a colour expands only the blocks with a
-// PAWN_WIN of its depth, in step with its own blocks. The sweeps end past the deepest value written.
+// EXIT_WIN of its depth, in step with its own blocks. The sweeps end past the deepest value written.
 namespace rtb {
-constexpr std::uint8_t ILLEGAL = 0, CAPT_WIN = 1, PAWN_WIN = 2, WIN_IN_ONE = 3, LOSS_IN_ONE = 0xf8, MATE = 0xf9,
-                       CAPT_DRAW = 0xfa, PAWN_DRAW = 0xfb, CAPT_CLOSS = 0xfc, CHANGED = 0xfd, UNKNOWN = 0xfe, BROKEN = 0xff;
+constexpr std::uint8_t ILLEGAL = 0, CAPT_WIN = 1, EXIT_WIN = 2, WIN_IN_ONE = 3, LOSS_IN_ONE = 0xf8, MATE = 0xf9,
+                       CAPT_DRAW = 0xfa, EXIT_DRAW = 0xfb, CAPT_CLOSS = 0xfc, CHANGED = 0xfd, UNKNOWN = 0xfe, BROKEN = 0xff;
 // the depth codes: in DTM one code per two plies (wins odd, losses even); in DTZ and DTC one per ply and class (no
 // parity: rtbgen's DTZ layout, a win in d is WIN_IN_ONE + d - 1, a loss in d is MATE - d)
 struct DepthCodes {
@@ -930,7 +932,7 @@ template<class ExecutionPolicy>
 void solve_group_rtb(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPolicy const& policy)
 {
         using namespace rtb;
-        bool const dtm = g_metric == Metric::dtm;               // DTZ, DTC: every exit has depth 1 (no PAWN_WIN, no snapshot)
+        bool const dtm = g_metric == Metric::dtm;               // DTZ, DTC: every exit has depth 1 (no EXIT_WIN, no snapshot)
         DepthCodes Z = dtm ? dtm_codes : dtz_codes;
         if (char const* e = std::getenv("EGDB_RTB_WINDOW"); e && *e) {   // a smaller window (plies), to test the reductions
                 int const k = std::max(6, std::atoi(e));
@@ -954,13 +956,13 @@ void solve_group_rtb(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPo
         auto const pos = [&](std::uint64_t id) { return g.pos(id % P, int(id / P)); };
         std::vector<std::uint8_t> table(T, UNKNOWN);
         auto const ld = [&](std::uint64_t id) { return std::atomic_ref<std::uint8_t>(table[id]).load(std::memory_order_relaxed); };
-        std::vector<std::vector<char>> snapz[2];                // per colour and block: the PAWN_WIN depths (16 bits), zstd
+        std::vector<std::vector<char>> snapz[2];                // per colour and block: the EXIT_WIN depths (16 bits), zstd
         std::vector<std::array<std::uint64_t, 4>> snap_mask[2]; // per colour and block: their depths mod 256
         std::vector<std::uint8_t> snap_has[2];                  // per colour: the depths mod 256 that occur
         std::atomic<std::uint64_t> snap_bytes{ 0 };
         constexpr int HMAX = 4096;
         std::vector<std::uint64_t> hist[2] = { std::vector<std::uint64_t>(HMAX), std::vector<std::uint64_t>(HMAX) };   // pass 0's wins by depth
-        std::atomic<int> max_depth{ 0 };                        // the deepest value written, PAWN_WINs included
+        std::atomic<int> max_depth{ 0 };                        // the deepest value written, EXIT_WINs included
         auto const note_depth = [&](int d) {
                 int cur = max_depth.load(std::memory_order_relaxed);
                 while (d > cur && !max_depth.compare_exchange_weak(cur, d, std::memory_order_relaxed)) {}
@@ -971,7 +973,7 @@ void solve_group_rtb(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPo
         auto const set_win_value = [&](std::uint64_t id, std::uint8_t v) {
                 std::atomic_ref<std::uint8_t> a(table[id]);
                 std::uint8_t c = a.load(std::memory_order_relaxed);
-                while (c == UNKNOWN || c == CHANGED || c == PAWN_DRAW || c == PAWN_WIN || (!dtm && Z.won(c) && Z.win_depth(c) > Z.win_depth(v)))
+                while (c == UNKNOWN || c == CHANGED || c == EXIT_DRAW || c == EXIT_WIN || (!dtm && Z.won(c) && Z.win_depth(c) > Z.win_depth(v)))
                         if (a.compare_exchange_weak(c, v, std::memory_order_relaxed)) { ++wins_written; return; }
         };
         auto const set_changed = [&](std::uint64_t id) {                        // rtbgen's SET_CHANGED
@@ -1011,7 +1013,7 @@ void solve_group_rtb(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPo
                 for_blocks(policy, P, [&](std::uint64_t lo0, std::uint64_t hi0) {
                         int md = 0;
                         std::uint64_t const lo = std::uint64_t(col) * P + lo0, hi = std::uint64_t(col) * P + hi0;
-                        std::vector<std::uint16_t> sdepth;      // this block's PAWN_WIN depths
+                        std::vector<std::uint16_t> sdepth;      // this block's EXIT_WIN depths
                         std::vector<std::pair<int, std::uint32_t>> wins_by_depth;
                         for (std::uint64_t id = lo; id < hi; ++id) {
                                 Pos const p = pos(id);
@@ -1031,7 +1033,7 @@ void solve_group_rtb(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPo
                                         md = std::max(md, wn);
                                         if (wn < HMAX) wins_by_depth.push_back({ wn, 1 });
                                         if (!in || !dtm) { table[id] = win_code(wn); continue; }   // decided (DTZ, DTC: a win in 1)
-                                        table[id] = PAWN_WIN;                               // provisional
+                                        table[id] = EXIT_WIN;                               // provisional
                                         if (sdepth.empty()) sdepth.assign(hi - lo, 0);
                                         sdepth[id - lo] = std::uint16_t(wn);
                                         snap_mask[col][lo0 / block_size][std::size_t(wn % 256) / 64] |= std::uint64_t(1) << (wn % 64);
@@ -1043,7 +1045,7 @@ void solve_group_rtb(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPo
                                         else { table[id] = loss_code(l); md = std::max(md, l + 1); }
                                         continue;
                                 }
-                                if (drawn) table[id] = PAWN_DRAW;       // else UNKNOWN: its exits (if any) all lose
+                                if (drawn) table[id] = EXIT_DRAW;       // else UNKNOWN: its exits (if any) all lose
                         }
                         note_depth(md);
                         for (auto const& [d, n] : wins_by_depth) std::atomic_ref<std::uint64_t>(hist[col][std::size_t(d)]).fetch_add(n, std::memory_order_relaxed);
@@ -1073,7 +1075,7 @@ void solve_group_rtb(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPo
                 if (!all) { table[q] = UNKNOWN; return; }
                 int e = worst + 1;
                 if (dtm)                                                // DTZ, DTC: a losing exit takes 1 ply, never the slowest
-                        for_each_move(pad_pos(p), [&](MoveRef const& m) {      // the exits all lose (else pass 0 wrote a win or PAWN_DRAW)
+                        for_each_move(pad_pos(p), [&](MoveRef const& m) {      // the exits all lose (else pass 0 wrote a win or EXIT_DRAW)
                                 if (!inside_ref(m)) e = std::max(e, plies(move_value(p, to_move(p, m))));
                                 return true;
                         });
@@ -1167,7 +1169,7 @@ void solve_group_rtb(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPo
                 forward_sweeps += fwd;
                 std::atomic<std::uint64_t> undecided_now{ 0 }, wins_now{ 0 };
                 for_blocks(policy, P, [&](std::uint64_t lo, std::uint64_t hi) {
-                        std::uint16_t sbuf[block_size];         // this block's PAWN_WIN depths, when needed
+                        std::uint16_t sbuf[block_size];         // this block's EXIT_WIN depths, when needed
                         bool sb = false;
                         if (read_snap && (snap_mask[col][lo / block_size][std::size_t(dw % 256) / 64] >> (dw % 64) & 1)) {
                                 auto const& z = snapz[col][lo / block_size];
@@ -1179,7 +1181,7 @@ void solve_group_rtb(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPo
                         // skipped. Only this cell's own loop writes this colour, so a word read stays valid for the cells
                         // after the one being handled
                         std::uint8_t const k_cl = cl, k_cl2 = cl2, k_cw = mark ? cw : CHANGED, k_cw2 = mark ? cw2 : CHANGED, k_cv = cw,
-                                           k_pw = sb ? PAWN_WIN : CHANGED;
+                                           k_pw = sb ? EXIT_WIN : CHANGED;
                         std::uint8_t const k_un = fwd ? UNKNOWN : CHANGED;
                         int const k_dw = dw, k_ply = ply;
                         bool const k_mark = mark;
@@ -1194,7 +1196,7 @@ void solve_group_rtb(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPo
                                 else if (c == UNKNOWN) return;
                                 else if (c == k_cl || c == k_cl2) mark_wins(q, pos(q), loss_depth(c));
                                 else if (c == k_cw || c == k_cw2) retro(q, pos(q), set_changed);
-                                else if (sb && c == PAWN_WIN && sbuf[q - base0 - lo] == k_dw) {  // final now
+                                else if (sb && c == EXIT_WIN && sbuf[q - base0 - lo] == k_dw) {  // final now
                                         cells[q] = k_cv;
                                         if (k_mark) retro(q, pos(q), set_changed);
                                 }
@@ -1251,7 +1253,7 @@ void solve_group_rtb(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPo
                                 if (c == WON || c == LOST) {
                                         v = any_old ? old[q - b0 - lo] : 0;
                                         if (v == 0) left.fetch_add(1, std::memory_order_relaxed);
-                                } else if (c == PAWN_WIN || c == WIN_LATER || c == LOSS_LATER) left.fetch_add(1, std::memory_order_relaxed);
+                                } else if (c == EXIT_WIN || c == WIN_LATER || c == LOSS_LATER) left.fetch_add(1, std::memory_order_relaxed);
                                 else if (Z.won(c)) v = win(Z.win_depth(c) + base);
                                 else if (Z.lost(c)) v = loss(Z.loss_depth(c) + base);
                                 if (v != 0) sink.put(col, q % P, pos(q), v);
@@ -1273,7 +1275,7 @@ void solve_group_rtb(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPo
 //                      of the plies (wdlz's per-ply logs are this, with a window of two generations)
 //   unordered, wdl     no ply order: one fresh win code and one fresh loss code, handled whenever met and then WON or
 //                      LOST; a check counts every win. 8 codes: 3 bits (wdl3's states)
-// Exits with depths (parity or not: dtm, and dtc or dtm on groups finer than the material) add PAWN_WIN (a provisional
+// Exits with depths (parity or not: dtm, and dtc or dtm on groups finer than the material) add EXIT_WIN (a provisional
 // win through an exit, its depth in a 16-bit snapshot), WIN_LATER and LOSS_LATER (beyond the window). Every sweep
 // chooses its direction (retrograde: only candidates are checked; forward: every undecided cell).
 namespace eng {
@@ -1281,11 +1283,11 @@ constexpr std::uint8_t NONE = 0xff;                             // a code this l
 struct Codec {
         int bits;
         bool parity;
-        std::uint8_t WIN_LATER = NONE, WON, PAWN_WIN = NONE, WIN1, MATE, CAPT_DRAW, PAWN_DRAW, LOST, CHANGED, UNKNOWN, LOSS_LATER = NONE;
+        std::uint8_t WIN_LATER = NONE, WON, EXIT_WIN = NONE, WIN1, MATE, CAPT_DRAW, EXIT_DRAW, LOST, CHANGED, UNKNOWN, LOSS_LATER = NONE;
         int nwin, nloss, max_win, max_loss;                     // codes; plies (offsets from the base)
-        // 8 bits, or exits with depths: rtbgenp's layout (ILLEGAL, CAPT_WIN, PAWN_WIN, WIN_IN_ONE .., .. MATE, CAPT_DRAW,
-        // PAWN_DRAW, CAPT_CLOSS, CHANGED, UNKNOWN, BROKEN); else compact (WON, wins, losses, CAPT_DRAW, PAWN_DRAW, LOST,
-        // CHANGED, UNKNOWN)
+        // 8 bits, or exits with depths: rtbgenp's layout (ILLEGAL, CAPT_WIN, PAWN_WIN, WIN_IN_ONE .., .. MATE,
+        // CAPT_DRAW, PAWN_DRAW, CAPT_CLOSS, CHANGED, UNKNOWN, BROKEN), its PAWN_ codes our EXIT_ ones; else compact
+        // (WON, wins, losses, CAPT_DRAW, EXIT_DRAW, LOST, CHANGED, UNKNOWN)
         Codec(int b, bool par, bool exit_depths) : bits(b), parity(par)
         {
                 int const N = 1 << b;
@@ -1293,9 +1295,9 @@ struct Codec {
                 int lo = 0, hi = N - 1;
                 if (full) { WIN_LATER = std::uint8_t(lo++); }
                 WON = std::uint8_t(lo++);
-                if (full) { PAWN_WIN = std::uint8_t(lo++); LOSS_LATER = std::uint8_t(hi--); }
+                if (full) { EXIT_WIN = std::uint8_t(lo++); LOSS_LATER = std::uint8_t(hi--); }
                 UNKNOWN = std::uint8_t(hi--); CHANGED = std::uint8_t(hi--); LOST = std::uint8_t(hi--);
-                PAWN_DRAW = std::uint8_t(hi--); CAPT_DRAW = std::uint8_t(hi--);
+                EXIT_DRAW = std::uint8_t(hi--); CAPT_DRAW = std::uint8_t(hi--);
                 WIN1 = std::uint8_t(lo); MATE = std::uint8_t(hi);
                 int const free = hi - lo + 1;
                 nwin = free / 2; nloss = free - nwin;
@@ -1535,8 +1537,8 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 Z.max_win = std::min(Z.max_win, k - (par ? (k - Z.WP) % 2 : 0));
                 Z.max_loss = std::min(Z.max_loss, k - (par ? (k - Z.LP) % 2 : 0));
         }
-        std::uint8_t const WON = Z.WON, LOST = Z.LOST, WIN_LATER = Z.WIN_LATER, LOSS_LATER = Z.LOSS_LATER, PAWN_WIN = Z.PAWN_WIN,
-                           PAWN_DRAW = Z.PAWN_DRAW, CAPT_DRAW = Z.CAPT_DRAW, CHANGED = Z.CHANGED, UNKNOWN = Z.UNKNOWN,
+        std::uint8_t const WON = Z.WON, LOST = Z.LOST, WIN_LATER = Z.WIN_LATER, LOSS_LATER = Z.LOSS_LATER, EXIT_WIN = Z.EXIT_WIN,
+                           EXIT_DRAW = Z.EXIT_DRAW, CAPT_DRAW = Z.CAPT_DRAW, CHANGED = Z.CHANGED, UNKNOWN = Z.UNKNOWN,
                            FRESH_WIN = Z.WIN1, FRESH_LOSS = Z.MATE;     // unordered: the two fresh codes
         int base = 0;
         int const wmin = Z.min_win();                                   // the fastest win (giveaway: 0, no move)
@@ -1584,7 +1586,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
         };
         std::array<Table, 2> const table{ Table{ store.table(0), &g, 0, 0, sym }, Table{ store.table(sym ? 0 : 1), &g, 1, sym ? 0 : 1, sym } };
         int const n_tables = table[0].same_cells(table[1]) ? 1 : 2;     // the tables with cells of their own
-        std::vector<std::vector<char>> snapz[2];                // per table and block: the PAWN_WIN depths (16 bits), zstd
+        std::vector<std::vector<char>> snapz[2];                // per table and block: the EXIT_WIN depths (16 bits), zstd
         std::vector<std::array<std::uint64_t, 4>> snap_mask[2]; // per table and block: their depths mod 256
         std::vector<std::uint8_t> snap_has[2];                  // per table: the depths mod 256 that occur
         std::atomic<std::uint64_t> snap_bytes{ 0 };
@@ -1599,12 +1601,12 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 while (d > cur && !max_depth.compare_exchange_weak(cur, d, std::memory_order_relaxed)) {}
         };
         std::array<bool, 256> weaker{};                         // the codes any win replaces
-        for (std::uint8_t c : { UNKNOWN, CHANGED, PAWN_DRAW, PAWN_WIN }) if (c != eng::NONE) weaker[c] = true;
+        for (std::uint8_t c : { UNKNOWN, CHANGED, EXIT_DRAW, EXIT_WIN }) if (c != eng::NONE) weaker[c] = true;
         bool const faster = ord && !par;        // no parity: a sweep marks wins of two depths, the faster replaces the slower
         auto const set_win_value = [&](Table const& t, std::uint64_t q, std::uint8_t v) {
                 std::uint8_t c = t[q];
                 while (weaker[c] || (faster && c > v && Z.won(c)))
-                        if (t.cells.cas(q, c, v)) { ++wins_written; wins_new += c != PAWN_WIN && !Z.won(c); return; }
+                        if (t.cells.cas(q, c, v)) { ++wins_written; wins_new += c != EXIT_WIN && !Z.won(c); return; }
         };
         auto const set_changed = [&](Table const& t, std::uint64_t q) {
                 std::uint8_t c = t[q];
@@ -1691,9 +1693,9 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                         md = std::max(md, wn);
                                         if (wn < 8) ++wins_at[std::size_t(wn)];
                                         else if (wn < hmax) std::atomic_ref<std::uint64_t>(hist[col][std::size_t(wn)]).fetch_add(1, std::memory_order_relaxed);
-                                        ++n_win;                                                         // (a PAWN_WIN is won: its depth may still shrink)
+                                        ++n_win;                                                         // (an EXIT_WIN is won: its depth may still shrink)
                                         if (!in || !X) { cells.put(id, win_code(wn)); continue; }      // decided
-                                        cells.put(id, PAWN_WIN);                                     // provisional
+                                        cells.put(id, EXIT_WIN);                                     // provisional
                                         if (sdepth.empty()) sdepth.assign(hi - lo, 0);
                                         sdepth[id - lo] = std::uint16_t(wn);
                                         snap_mask[col][lo0 / block_size][std::size_t(wn % 256) / 64] |= std::uint64_t(1) << (wn % 64);
@@ -1705,7 +1707,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                         else { cells.put(id, loss_code(l)); ++n_loss; md = std::max(md, l + 1); }
                                         continue;
                                 }
-                                if (drawn) cells.put(id, PAWN_DRAW);     // else UNKNOWN: its exits (if any) all lose
+                                if (drawn) cells.put(id, EXIT_DRAW);     // else UNKNOWN: its exits (if any) all lose
                         }
                         note_depth(md);
                         p0_loss += n_loss; p0_win += n_win; p0_draw += n_draw;
@@ -1748,7 +1750,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                 if (!ord) { cells.put(q, LOST); mark_wins(other, w, 0); return true; }
                 int e = worst + 1;
                 if (X)
-                        for_each_move(pad_pos(p), [&](MoveRef const& m) {      // the exits all lose (else pass 0 wrote a win or PAWN_DRAW)
+                        for_each_move(pad_pos(p), [&](MoveRef const& m) {      // the exits all lose (else pass 0 wrote a win or EXIT_DRAW)
                                 if (!inside_ref(m)) e = std::max(e, plies(move_value(p, to_move(p, m))));
                                 return true;
                         });
@@ -1873,16 +1875,16 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 }
                         }
                         // the fresh wins are met when they mark candidates, turn WON (unordered) or may need a correction
-                        // (exits with depths, no parity: an inside win in p written over a PAWN_WIN in p - 1)
+                        // (exits with depths, no parity: an inside win in p written over an EXIT_WIN in p - 1)
                         bool const wins_met = mark || !ord || (sb && !par);
-                        std::uint8_t const k_un = fwd ? UNKNOWN : CHANGED, k_pw = sb ? PAWN_WIN : CHANGED,
+                        std::uint8_t const k_un = fwd ? UNKNOWN : CHANGED, k_pw = sb ? EXIT_WIN : CHANGED,
                                            k_cw = wins_met ? cw : CHANGED, k_cw2 = wins_met ? cw2 : CHANGED;
                         // the same cells: White's sweep meets the candidates and the losses, Black's the wins; a code that
                         // no cell acts on fills the rest
                         std::uint8_t const no = eng::NONE, s_cw = wins_met && has_w ? cw : no;
                         std::array<std::uint8_t, 8> const codes = !shared ? std::array<std::uint8_t, 8>{ CHANGED, k_un, cl, cl2, k_cw, k_cw2, k_pw, CHANGED }
                                                                 : loss_phase ? std::array<std::uint8_t, 8>{ CHANGED, k_un, cl, cl2, CHANGED, CHANGED, CHANGED, CHANGED }
-                                                                : std::array<std::uint8_t, 8>{ s_cw, s_cw, s_cw, s_cw, s_cw, s_cw, sb ? PAWN_WIN : s_cw, s_cw };
+                                                                : std::array<std::uint8_t, 8>{ s_cw, s_cw, s_cw, s_cw, s_cw, s_cw, sb ? EXIT_WIN : s_cw, s_cw };
                         bool any = false;
                         auto const handle = [&](std::uint64_t q) {
                                 std::uint8_t c = cells.get(q);
@@ -1898,7 +1900,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                         if (!ord) cells.put(q, WON);
                                         else if (sb && !par && has_w && c == cw2 && sbuf[q - lo] == dw1) cells.put(q, cw);
                                         if (mark) retro(own.position(q), [&](std::uint64_t u) { set_changed(other, u); });
-                                } else if (win_phase && sb && c == PAWN_WIN) {
+                                } else if (win_phase && sb && c == EXIT_WIN) {
                                         int const d = sbuf[q - lo];
                                         if (d != dw1 && d != dw2) return;
                                         any = true;
@@ -1974,7 +1976,7 @@ void solve_group_engine(Group const& g, DepthSink<std::uint16_t>& sink, Executio
                                 } else if (c == WON || c == LOST) {
                                         v = any_old ? old[q - lo] : 0;
                                         if (v == 0) left.fetch_add(1, std::memory_order_relaxed);
-                                } else if (c == PAWN_WIN || c == WIN_LATER || c == LOSS_LATER || c == CHANGED) left.fetch_add(1, std::memory_order_relaxed);
+                                } else if (c == EXIT_WIN || c == WIN_LATER || c == LOSS_LATER || c == CHANGED) left.fetch_add(1, std::memory_order_relaxed);
                                 else if (Z.won(c)) v = win(Z.win_depth(c) + base);
                                 else if (Z.lost(c)) v = loss(Z.loss_depth(c) + base);
                                 if (lent[0]) bytes_sink->put_slot(t.stm, q, v);       // in place: cell q is slot q (a draw too: its cell held a code)
@@ -2013,7 +2015,7 @@ void solve_group_eng(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPo
 //   forward     the cells a forward pass evaluates (fwd), whether they can lose (lossable), a capture test first
 //               (test_fwd), and their codes when a move inside reaches a loss (fwd_win) or all reach wins (fwd_loss)
 // The rule sets:
-//   wdl3        8 states: UNKNOWN, CHANGED, WIN_FRESH, WIN, LOSS_FRESH, LOSS, PAWN_DRAW (an exit draws: can still
+//   wdl3        8 states: UNKNOWN, CHANGED, WIN_FRESH, WIN, LOSS_FRESH, LOSS, EXIT_DRAW (an exit draws: can still
 //               win), CAPT_DRAW (decided draw). Retrograde sweeps alternating between the colours: a fresh loss marks
 //               its predecessors WIN_FRESH, a fresh win marks them CHANGED, a candidate is checked once (a loss marks
 //               its wins at once), until two sweeps in a row find nothing to do
@@ -2026,8 +2028,8 @@ void solve_group_eng(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPo
 // stores below).
 namespace wdlx {
 constexpr std::uint8_t EVALUATE = 0, WIN = 3, WIN_FRESH = 4, LOSS_FRESH = 0xf8, LOSS = 0xf9, CAPT_DRAW = 0xfa,
-                       PAWN_DRAW = 0xfb, CHANGED = 0xfd, UNKNOWN = 0xfe;
-constexpr std::uint8_t ANY_DRAW = PAWN_DRAW;                    // wdl2: both draws in one state
+                       EXIT_DRAW = 0xfb, CHANGED = 0xfd, UNKNOWN = 0xfe;
+constexpr std::uint8_t ANY_DRAW = EXIT_DRAW;                    // wdl2: both draws in one state
 enum Act : std::uint8_t { NONE, MARK_WINS, MARK_CANDIDATES, CHECK };
 enum class Mode { sweeps, forward_then_queue };
 struct Rules {
@@ -2044,16 +2046,16 @@ inline Rules const& wdl3_rules()
         static Rules const r = [] {
                 Rules r(Mode::sweeps);
                 r.no_moves = LOSS_FRESH; r.exit_win = WIN_FRESH; r.exits_draw = CAPT_DRAW; r.exits_loss = LOSS_FRESH;
-                r.inside_exit_draw = PAWN_DRAW; r.inside = UNKNOWN;
+                r.inside_exit_draw = EXIT_DRAW; r.inside = UNKNOWN;
                 r.check_loss = LOSS; r.check_fail = UNKNOWN;
                 r.act[LOSS_FRESH] = MARK_WINS;       r.after[LOSS_FRESH] = LOSS;
                 r.act[WIN_FRESH] = MARK_CANDIDATES;  r.after[WIN_FRESH] = WIN;
                 r.act[CHANGED] = CHECK;
-                for (std::uint8_t c : { UNKNOWN, CHANGED, PAWN_DRAW }) r.on_loss[c] = WIN_FRESH;
+                for (std::uint8_t c : { UNKNOWN, CHANGED, EXIT_DRAW }) r.on_loss[c] = WIN_FRESH;
                 r.on_win[UNKNOWN] = CHANGED;
                 r.counts_win[WIN] = r.counts_win[WIN_FRESH] = true;
                 r.counts_loss[LOSS] = r.counts_loss[LOSS_FRESH] = true;
-                for (std::uint8_t c : { UNKNOWN, CHANGED, PAWN_DRAW }) { r.fwd[c] = true; r.fwd_win[c] = WIN_FRESH; }
+                for (std::uint8_t c : { UNKNOWN, CHANGED, EXIT_DRAW }) { r.fwd[c] = true; r.fwd_win[c] = WIN_FRESH; }
                 r.lossable[UNKNOWN] = r.lossable[CHANGED] = true;
                 r.fwd_loss[UNKNOWN] = r.fwd_loss[CHANGED] = LOSS_FRESH;
                 return r;
@@ -2091,7 +2093,7 @@ inline Rules const& wdl2_rules()
 namespace wdlx {
 inline constexpr std::uint8_t nib_enc(std::uint8_t c) { return std::uint8_t(c & 15); }
 inline constexpr std::uint8_t nib_dec(std::uint8_t n) { return n < 8 ? n : std::uint8_t(0xf0 | n); }
-static_assert([] { for (std::uint8_t c : { WIN, WIN_FRESH, LOSS_FRESH, LOSS, CAPT_DRAW, PAWN_DRAW, CHANGED, UNKNOWN }) if (nib_dec(nib_enc(c)) != c) return false; return true; }());
+static_assert([] { for (std::uint8_t c : { WIN, WIN_FRESH, LOSS_FRESH, LOSS, CAPT_DRAW, EXIT_DRAW, CHANGED, UNKNOWN }) if (nib_dec(nib_enc(c)) != c) return false; return true; }());
 
 struct ByteCells {
         static constexpr char const* name = "bytes";
@@ -2623,16 +2625,16 @@ void solve_group_wdl(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionPo
 // now: the same data an append-only file would hold). DTZ has no parity, so a round's check must tell the wins of the
 // previous ply from those of the current one: the fresh codes come in two generations, by the parity of the ply. Ten
 // states, 4 bits per side to move (a byte for now):
-//   UNKNOWN, CHANGED, PAWN_DRAW (an exit draws, moves inside remain), CAPT_DRAW (decided draw), WIN, LOSS (propagated),
+//   UNKNOWN, CHANGED, EXIT_DRAW (an exit draws, moves inside remain), CAPT_DRAW (decided draw), WIN, LOSS (propagated),
 //   W[g], L[g] (decided at a ply of parity g, not propagated yet)
-// Pass 0: no moves L[0]; an exit wins W[1] (a win in 1, final); only exits, all lose L[1]; an exit draws PAWN_DRAW or
+// Pass 0: no moves L[0]; an exit wins W[1] (a win in 1, final); only exits, all lose L[1]; an exit draws EXIT_DRAW or
 // CAPT_DRAW. Round n, both colours, three scans:
-//   A    the losses of ply n - 1 mark their predecessors W[n % 2] (over UNKNOWN, CHANGED, PAWN_DRAW), become LOSS, logged
+//   A    the losses of ply n - 1 mark their predecessors W[n % 2] (over UNKNOWN, CHANGED, EXIT_DRAW), become LOSS, logged
 //   B1   the wins of ply n - 1 mark their predecessors CHANGED (over UNKNOWN), become WIN, logged
 //   B2   a candidate is lost in n (L[n % 2]) if every move inside reaches a WIN (not a W[n % 2]: a win in n)
 // The merge reads, per block, the pieces of every segment that covers it, and gives each decided position its depth.
 namespace wdlzx {
-constexpr std::uint8_t WIN = 3, W0 = 4, W1 = 5, L0 = 0xf6, L1 = 0xf7, LOSS = 0xf9, CAPT_DRAW = 0xfa, PAWN_DRAW = 0xfb,
+constexpr std::uint8_t WIN = 3, W0 = 4, W1 = 5, L0 = 0xf6, L1 = 0xf7, LOSS = 0xf9, CAPT_DRAW = 0xfa, EXIT_DRAW = 0xfb,
                        CHANGED = 0xfd, UNKNOWN = 0xfe;
 constexpr std::uint8_t W(int g) { return std::uint8_t(W0 + g); }
 constexpr std::uint8_t L(int g) { return std::uint8_t(L0 + g); }
@@ -2655,7 +2657,7 @@ void solve_group_wdlz(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionP
         auto const set_win = [&](std::uint64_t y, std::uint8_t v) {
                 std::atomic_ref<std::uint8_t> a(cells[y]);
                 std::uint8_t c = a.load(std::memory_order_relaxed);
-                while (c == UNKNOWN || c == CHANGED || c == PAWN_DRAW)
+                while (c == UNKNOWN || c == CHANGED || c == EXIT_DRAW)
                         if (a.compare_exchange_weak(c, v, std::memory_order_relaxed)) return;
         };
         auto const set_changed = [&](std::uint64_t y) {
@@ -2679,7 +2681,7 @@ void solve_group_wdlz(Group const& g, DepthSink<std::uint16_t>& sink, ExecutionP
                                         else if (r == WDL_DRAW) drawn = true;
                                         return true;
                                 });
-                                cells[id] = !any ? L(0) : wins ? W(1) : !in ? (drawn ? CAPT_DRAW : L(1)) : drawn ? PAWN_DRAW : UNKNOWN;
+                                cells[id] = !any ? L(0) : wins ? W(1) : !in ? (drawn ? CAPT_DRAW : L(1)) : drawn ? EXIT_DRAW : UNKNOWN;
                         }
                 });
         g_stats.pass0 += seconds_since(t0);

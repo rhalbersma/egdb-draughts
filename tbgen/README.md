@@ -1,17 +1,18 @@
-# tbgen: Syzygy style builds for draughts and checkers
+# tbgen: endgame databases for draughts and checkers, by the method of Syzygy
 
-`tbgen.cpp` builds endgame databases in the manner of R. de Man's `rtbgen` (the generator of the Syzygy tablebases
-for chess, whose `r` names its variant, regular chess, as `a` names atomic and `s` suicide). Here the binaries are
-named as GCC names its cross compilers, `<rules>[-<objective>]-<board>-tbgen`: the rules (**international** draughts,
-or English **checkers**, `-DEGDB_6X6_CHECKERS=1`), the objective (standard, or **giveaway**: no moves wins, or
-**breakthrough**: the first promotion wins; `-DEGDB_OBJECTIVE=0, 1, 2`) and the board, 6×6 by default, any tabula
-draughts board (bitboards in blocks of 64 squares) with `-DEGDB_WIDTH`, `-DEGDB_HEIGHT`, `-DEGDB_PARITY` (a1 dark or
-light) and `-DEGDB_LAKE` (removed squares), or a tabula preset with `-DEGDB_BOARD`. CMake builds the 6×6 arsenal (both
-rules × the three objectives, e.g. `international-6x6-tbgen`, `checkers-giveaway-6x6-tbgen`) and
-`checkers-8x8-tbgen`, `international-10x10-tbgen`, `checkers-8x8-p0-tbgen`, `international-10x10-j10-tbgen`,
-`international-6x5-tbgen`, `international-12x12-tbgen` (`-DEGDB_TOOLCHAINS=` picks some). Where the board has no colour mirror
-(an odd width with an even height, or a lake that is not symmetric), every material is built in both colours.
-Below, `tbgen` stands for either. It is adapted to draughts and to the design notes in
+`tbgen.cpp` builds endgame databases by the method of Ronald de Man's `rtbgen`: its passes follow his and share their
+vocabulary, but none of his code is used. (`rtbgen` is the generator of the Syzygy tablebases for chess, whose `r`
+names its variant, regular chess, as `a` names atomic and `s` suicide.) Here the binaries are named as GCC names its
+cross compilers, `<rules>[-<objective>]-<board>-tbgen`: the rules (**international** draughts, or English
+**checkers**, `-DEGDB_6X6_CHECKERS=1`), the objective (standard, or **giveaway**: no moves wins, or **breakthrough**:
+the first promotion wins; `-DEGDB_OBJECTIVE=0, 1, 2`) and the board, 6×6 by default, any tabula draughts board
+(bitboards in blocks of 64 squares) with `-DEGDB_WIDTH`, `-DEGDB_HEIGHT`, `-DEGDB_PARITY` (a1 dark or light) and
+`-DEGDB_LAKE` (removed squares), or a tabula preset with `-DEGDB_BOARD`. CMake builds the 6×6 arsenal (both rules ×
+the three objectives, e.g. `international-6x6-tbgen`, `checkers-giveaway-6x6-tbgen`) and `checkers-8x8-tbgen`,
+`international-10x10-tbgen`, `checkers-8x8-p0-tbgen`, `international-10x10-j10-tbgen`, `international-6x5-tbgen`,
+`international-12x12-tbgen` (`-DEGDB_TOOLCHAINS=` picks some). Where the board has no colour mirror (an odd width with
+an even height, or a lake that is not symmetric), every material is built in both colours. Below, `tbgen` stands for
+either. The method is adapted to draughts as laid out in the design notes,
 [`literature/egdb_primitives.md`](../literature/egdb_primitives.md). It shares its metrics, materials, index, groups
 and unmoves with [`thompson86`](../thompson86/) (`src/materials_6x6.hpp`); what differs is the sidedness and the
 passes.
@@ -192,10 +193,10 @@ window with reductions, a direction (forward or retrograde) chosen per sweep, ov
 Instead of `cell8`, the build options take (synthesis §7.6–7.8):
 
 * **`rtb`** (`solve_group_rtb`, dtm, dtz and dtc, a sliding window with reductions; `EGDB_RTB_WINDOW=k` forces a small
-  one for tests): rtbgen's iteration with rtbgenp's codes and names
-  (`WIN_IN_ONE + k`, `MATE − k`, `PAWN_WIN`, `PAWN_DRAW`, `CAPT_DRAW`, `CHANGED`, `UNKNOWN`): one sweep per ply over
+  one for tests): rtbgen's iteration with rtbgenp's codes and names, its `PAWN_WIN` and `PAWN_DRAW` renamed
+  (`WIN_IN_ONE + k`, `MATE − k`, `EXIT_WIN`, `EXIT_DRAW`, `CAPT_DRAW`, `CHANGED`, `UNKNOWN`): one sweep per ply over
   one colour, fused win marking, the loss depth from the successors' codes, no exit lists (provisional exit wins as
-  `PAWN_WIN` with their depths in a zstd snapshot per block), no test of compulsory capture. Byte-identical to `cell8`.
+  `EXIT_WIN` with their depths in a zstd snapshot per block), no test of compulsory capture. Byte-identical to `cell8`.
   `EGDB_RTB_DIR=retro|forward|auto` (default auto) chooses each sweep's direction per table, `EGDB_RTB_ALPHA` (default
   2) its threshold, `EGDB_RTB_TRACE` prints a line per sweep.
 * **`wdl3`, `wdl2`** (`solve_group_wdl`): win, draw or loss only, as rule tables on one loop; wdl3 with 8 states

@@ -946,17 +946,18 @@ the predecessors of a new loss marked won at once (rtbgen's fused `iter()`). In 
 odd, losses even), so a window is 245 plies (wins) / 246 (losses).
 
 **Codes: rtbgenp's (his generator with pawns; our men are his pawns), his names, values and order**, wins from the
-bottom up, losses from the top down:
+bottom up, losses from the top down; only his `PAWN_WIN` and `PAWN_DRAW` are `EXIT_WIN` and `EXIT_DRAW` here, because a
+promotion leaves the group too:
 
 | code | value | meaning |
 |---|---|---|
 | `ILLEGAL` | 0 | unused: draughts has no illegal positions |
 | `CAPT_WIN` | 1 | unused: a capture win has a depth here, a `WIN_IN_ONE + k` |
-| `PAWN_WIN` | 2 | a man move out of the group wins and moves inside remain: **provisional**, its depth in the snapshot |
+| `EXIT_WIN` | 2 | a move out of the group wins and moves inside remain: **provisional**, its depth in the snapshot |
 | `WIN_IN_ONE + k` | 3 … 125 | a win in 2k + 1 plies |
 | `MATE − k` | 249 … 126 | a loss in 2k plies (`MATE`: no moves); 0xf8 = `MATE − 1` is a loss in 2, not rtbgen's `LOSS_IN_ONE` |
 | `CAPT_DRAW` | 0xfa | decided in pass 0 as a draw (all moves leave the group) |
-| `PAWN_DRAW` | 0xfb | undecided, cannot lose: a man move out of the group draws |
+| `EXIT_DRAW` | 0xfb | undecided, cannot lose: a move out of the group draws |
 | `CAPT_CLOSS` | 0xfc | unused: no 50-move rule |
 | `CHANGED` | 0xfd | a loss candidate |
 | `UNKNOWN` | 0xfe | undecided; a draw at the end |
@@ -965,7 +966,7 @@ bottom up, losses from the top down:
 **Compulsory capture makes `CAPT_` final and leaves `PAWN_` provisional.** In chess both are lower bounds (a quiet
 move may be better). In draughts a capture position has only captures, decided in pass 0; a man move out of the group
 stands next to king moves inside, which may be better. The win marking writes only over `UNKNOWN`, `CHANGED`,
-`PAWN_DRAW` and `PAWN_WIN`, and **no win is ever replaced**: a loss marks its predecessors exactly once, at its ply
+`EXIT_DRAW` and `EXIT_WIN`, and **no win is ever replaced**: a loss marks its predecessors exactly once, at its ply
 (a loss found in time by a check at once; the losses of pass 0 and the early ones, below, by dispatch on their code at
 their ply, as rtbgen's `tbl[MATE]`), so a win written then is final. That makes the unmoves safe **without a test of
 compulsory capture**: a "fake" predecessor (a position with a capture, which the unmove cannot see) holds a decided
@@ -974,11 +975,11 @@ code, which no marking touches. A first version with rtbgen's keep-the-smaller-b
 
 **No exit lists.** The loss check, once every move inside reaches an opened win, looks the exits up again and writes
 loss(max(slowest win + 1, slowest losing exit)): a loss deeper than the current ply is written early (exact, final)
-and marks its wins at its own ply. A provisional exit win is the single code `PAWN_WIN`; its depth goes into a
+and marks its wins at its own ply. A provisional exit win is the single code `EXIT_WIN`; its depth goes into a
 **snapshot per colour, zstd per 4096-position block of the sweeps, with a mask of the depths in each block**: the
-sweep of its colour unpacks only the blocks with a `PAWN_WIN` of its depth, in step with its own blocks (sequential,
+sweep of its colour unpacks only the blocks with an `EXIT_WIN` of its depth, in step with its own blocks (sequential,
 so it compresses: a few % of the table on the largest 10×10 materials), and turns it into a `WIN_IN_ONE + k` there.
-A check never needs that depth: a `PAWN_WIN` still in the table is no opened win yet.
+A check never needs that depth: an `EXIT_WIN` still in the table is no opened win yet.
 
 **The sweep reads 8 cells at a time** (the exact zero-byte test for the codes it handles, as cell8's `scan_eq`): a
 plain byte loop made the same work 16 % slower; with the word scan the loop is about 19 % faster than before.
@@ -1007,18 +1008,18 @@ sweeps on the 6×6 ladders.
 checkers to 7 pieces, 8×8 checkers and 10×10 international to 5 pieces (`checkall` passes on the 6×6 ladders). Sweeps
 against cell8's rounds: 8×8 kings 3-4 38.5 against 51.9 s; 10×10 kings 2-4 level; the ladders' totals 3–18 % faster.
 **DTZ and DTC** use rtbgen's DTZ layout (no parity: a win in d is `WIN_IN_ONE + d − 1`, a loss in d is `MATE − d`,
-a window of 123 / 122 plies). Every exit has depth 1, so a winning exit is a win in 1 and final (no `PAWN_WIN`, no
+a window of 123 / 122 plies). Every exit has depth 1, so a winning exit is a win in 1 and final (no `EXIT_WIN`, no
 snapshot) and the check needs no exit lookups. A sweep handles losses and wins of both depths p − 1 and p, so a win in
 p + 1 may reach a cell before its win in p: there the win marking also replaces a slower win, safe because every win
 decided in pass 0 is a win in 1. Byte-identical to cell8; rounds 40–50 % faster (dtz 9.2 against 14.8 s and 9.8
 against 18.3 s, dtc 11.0 against 17.2 s and 12.9 against 25.7 s on the 6×6 ladders to 7 pieces), about half of wdlz's.
 
 **Reductions: a sliding window.** The codes hold depth − base (base even, so DTM keeps its parity; a win's offset is at
-least 1, so a DTZ win at the base is not confused with `PAWN_WIN`). When a sweep's depths would no longer fit, the base
+least 1, so a DTZ win at the base is not confused with `EXIT_WIN`). When a sweep's depths would no longer fit, the base
 moves just behind the ply (p − 2 in DTM, p − 4 in DTZ and DTC, where a check may still need a win of p − 2); the
 depths below it go to a snapshot (their codes as they are, zstd per block) and become `WON` or `LOST`; the rest is
 re-encoded; `WIN_LATER` and `LOSS_LATER` (DTM: deep pass-0 values, early losses) are re-evaluated from their exits.
-`PAWN_WIN` depths are 16 bits in their snapshot. The merge takes a `WON` or `LOST` cell's value from the one snapshot
+`EXIT_WIN` depths are 16 bits in their snapshot. The merge takes a `WON` or `LOST` cell's value from the one snapshot
 that has it. `EGDB_RTB_WINDOW=k` forces a small window: with 8 plies (346–2,140 reductions per ladder) every file of
 dtm, dtz and dtc on the 6×6 ladders to 7 pieces is identical to cell8's. A forced DTM reduction costs about 15 ms on
 these groups (a pass over the table, the late cells re-evaluated); at the real window no build here reduces.
@@ -1041,7 +1042,7 @@ sweeps (word-wise, over the codes with an action), forward passes, a queue in le
 
 | rule set | states | per side to move | loop |
 |---|---|---|---|
-| `wdl3` | `UNKNOWN`, `CHANGED`, `WIN_FRESH`, `WIN`, `LOSS_FRESH`, `LOSS`, `PAWN_DRAW`, `CAPT_DRAW` | 3 bits (6 per slot) | retrograde sweeps alternating between the colours: a fresh loss marks its predecessors `WIN_FRESH` (a write), a fresh win marks them `CHANGED`, a candidate is checked once and a loss marks its wins at once, until two sweeps in a row find nothing |
+| `wdl3` | `UNKNOWN`, `CHANGED`, `WIN_FRESH`, `WIN`, `LOSS_FRESH`, `LOSS`, `EXIT_DRAW`, `CAPT_DRAW` | 3 bits (6 per slot) | retrograde sweeps alternating between the colours: a fresh loss marks its predecessors `WIN_FRESH` (a write), a fresh win marks them `CHANGED`, a candidate is checked once and a loss marks its wins at once, until two sweeps in a row find nothing |
 | `wdl2` (Chinook-style, minimal) | `UNKNOWN`, `WIN`, `LOSS`, `ANY_DRAW` (Chinook's at-least-a-draw) | 2 bits (4 per slot) | forward passes in place (a capture test on `ANY_DRAW` cells), then the changes of the next pass as a queue, in levels: a queued loss makes U predecessors W directly, D ones after a capture test; a queued win makes U predecessors be evaluated at once |
 
 Freshness replaces the ply: `WIN_FRESH` and `LOSS_FRESH` make every value propagate exactly once. A winning exit is
@@ -1060,7 +1061,7 @@ to 76.1 MiB (international) and 82.8 to 75.7 MiB (checkers), the rounds grow 7�
 per slot for the four files) and the successors (their wdl files). For comparison, rtb dtz 85 MiB (a byte table,
 the successors' wdl files only), rtb dtm 184–196 MiB (it also reads the successors' depth files for the exits), cell8
 dtm 257–290 MiB. Next steps: an encoding in which every write by another thread only sets bits (`UNKNOWN` 000,
-`CHANGED` 001, `PAWN_DRAW` 010, `WIN_FRESH` 011, the decided states with the high bit), so that a predecessor's write
+`CHANGED` 001, `EXIT_DRAW` 010, `WIN_FRESH` 011, the decided states with the high bit), so that a predecessor's write
 is one atomic or without a retry and the owner's own writes an xor of a code it knows; then 21 cells of 3 bits per
 64-bit word (3.05 bits per cell).
 
@@ -1072,7 +1073,7 @@ decode and a capture test per D cell per forward pass. Counted on our ladders, c
 positions (capture positions are mostly wins for the capturer in even material: 78 % on 6×6, 95 % on 8×8; most capture
 draws are one piece up). The third bit removes the queue, the repeated evaluations, the evaluation of predecessors of
 losses and the capture tests. In the partial-information databases (Björnsson–Schaeffer–Sturtevant 2005) our
-`PAWN_DRAW` is their TW (at least a draw) and `CAPT_DRAW` their TT.
+`EXIT_DRAW` is their TW (at least a draw) and `CAPT_DRAW` their TT.
 
 ### 7.8 Exact DTC or DTZ at WDL memory, by per-ply decision logs (`wdlz`)
 
@@ -1119,10 +1120,10 @@ adaptive forward/retrograde choice, and the cell stores. Four independent choice
 
 **The engine.** One loop over (ply, colour). Before each sweep the rule set fills small tables indexed by the cell
 code (256 entries for bytes, 2^w for w bits), as rtbgen updates `tbl`, `win_loss`, `loss_win` every ply:
-`dispatch[c]` (none, mark wins, mark candidates, check, finalise a `PAWN_WIN`), `after[c]` (the owner's code after
+`dispatch[c]` (none, mark wins, mark candidates, check, finalise an `EXIT_WIN`), `after[c]` (the owner's code after
 handling), `on_loss[c]` (a predecessor of a fresh loss: rtbgen's `SET_WIN_VALUE`), `on_win[c]` (a predecessor of a
 fresh win: `SET_CHANGED`), `win_rank[c]` (the check's fold: not counted, or the depth it contributes) and
-`loss_rank[c]` (a forward evaluation's). Hooks: the exits (the `PAWN_WIN` snapshot, a loss's exit depths when exits
+`loss_rank[c]` (a forward evaluation's). Hooks: the exits (the `EXIT_WIN` snapshot, a loss's exit depths when exits
 carry depths), the log (wdl-primary depth), the reduction (byte window). The direction choice (forward when
 c_f U < α F) and the word-wise scan apply to every rule set. The rule sets:
 
@@ -1134,13 +1135,13 @@ c_f U < α F) and the word-wise scan apply to every rule set. The rule sets:
 | wdl2 | fixed; its own driver (forward passes, then a queue) | 2 |
 
 **Slicing per target.** A finer slice means smaller tables and fewer plies per group, at the price of more exits
-(lookups into finished groups) and, where exits carry depths, `PAWN_WIN` snapshots:
+(lookups into finished groups) and, where exits carry depths, `EXIT_WIN` snapshots:
 - wdl: the finest (configuration): WDL does not depend on the slicing (wdl3 on the dtz groups: identical files,
   rounds 20.4 → 14.4 s on 6×6 international to 7 pieces);
 - dtz: configuration (every man move zeroes: exits at depth 1);
 - dtc: whole material for wdl-primary (only captures and promotions leave); configuration for depth-primary, the man
-  moves as exits with their DTC depth (the `PAWN_WIN` path in the DTZ layout: to build and verify);
-- dtm: configuration with exit depths (the `PAWN_WIN` path, as now): to verify against whole-material groups.
+  moves as exits with their DTC depth (the `EXIT_WIN` path in the DTZ layout: to build and verify);
+- dtm: configuration with exit depths (the `EXIT_WIN` path, as now): to verify against whole-material groups.
 
 **Memory.** The decompression cache of the inputs is per thread (8,192 blocks of 4 KB each): with dtm's depth
 files it dominates the peak (6×6 international 03-04-02-02: 186 MB, against 94 MB with 512 blocks, 7 % slower;
@@ -1170,8 +1171,8 @@ tbgen build <dir> wp bp wm bm wdl|dtz|dtc|dtm [bits=8|4|3|2] [primary=depth|wdl]
 - **The depths as a by-product of wdl are the same loop with a narrow cell**: a 4-bit cell has 5 win and 5 loss codes,
   so the window is 5 plies and a reduction runs every other ply; its snapshots are the log of the plies. `primary=wdl`
   selects it; wdlz's own loop is not needed.
-- **Exits with depths without parity** (dtc on tempi or configuration groups): `PAWN_WIN` in the DTZ layout. A sweep
-  finalises the provisional wins of both its depths, and corrects an inside win in p written over a `PAWN_WIN` in p − 1.
+- **Exits with depths without parity** (dtc on tempi or configuration groups): `EXIT_WIN` in the DTZ layout. A sweep
+  finalises the provisional wins of both its depths, and corrects an inside win in p written over an `EXIT_WIN` in p − 1.
 - **wdl target**: on dtz's groups, wdl files only (the sink keeps 0.5 byte per slot). `bits=2`: four states
   (`UNKNOWN`, `WIN`, `LOSS`, `ANY_DRAW`) in 2-bit cells, 4 per byte, with the engine's shape and no fresh or candidate
   code (`solve_group_wdl4s`): **every loss marks its predecessors won exactly once** (pass 0's in one scan, a later one

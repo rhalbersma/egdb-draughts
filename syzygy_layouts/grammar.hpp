@@ -9,9 +9,9 @@
 //
 // The input is the table as the Syzygy generator hands it to its compression step: 0..4 are the values, 5..8 mark a
 // position whose value does not matter, by class: 5 may become 0 or 1; 6: 0, 1 or 2; 7: 0 to 3; 8: any value.
-// As in his compressor, a stretch of don't-cares first takes the value of a neighbour where that is allowed
-// (prefill, his rule); what remains open is settled during the pairing: an open position counts towards every pair
-// it could complete, and takes its value when a pair is replaced. Anything still open at the end takes the most
+// A stretch of don't-cares first takes the value of a neighbour where that is allowed (prefill; the idea is that of
+// Ronald de Man's compressor); what remains open is settled during the pairing: an open position counts towards every
+// pair it could complete, and takes its value when a pair is replaced. Anything still open at the end takes the most
 // frequent value it may have.
 
 #include <algorithm>
@@ -19,6 +19,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
+#include <ranges>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -29,37 +32,41 @@ constexpr bool dc_allows(unsigned value, unsigned cls)           // value 0..4; 
         return cls < 5 ? cls == value : value <= cls - 4;
 }
 
-// remove_wdl_worker of syzygy1/tb compress.c, on the whole table
-inline void prefill(std::vector<std::uint8_t>& data)
+constexpr bool is_open(std::uint8_t v) { return v >= 5; }
+
+// Settles the gaps, the maximal stretches of open positions, that a single value fills well. A gap takes a value that
+// all of its positions allow:
+//   1. that of the settled position next to it, on the side where that value repeats, or else on either side, the left
+//      one first;
+//   2. if neither side's value is allowed, a gap of at least min_default_gap positions takes the first allowed value
+//      that the table has, in the order of preference;
+//   3. a shorter gap stays open.
+constexpr void prefill(std::span<std::uint8_t> data)
 {
-        std::array<bool, 5> has{};
-        for (std::uint8_t v : data) if (v < 5) has[v] = true;
-        std::uint8_t to_val[4];
-        to_val[0] = has[0] ? 0 : 1;
-        to_val[1] = has[2] ? 2 : to_val[0];
-        to_val[2] = has[2] ? 2 : (has[0] ? 0 : (has[3] ? 3 : 1));
-        to_val[3] = has[4] ? 4 : to_val[2];
-        std::size_t const size = data.size();
-        for (std::size_t idx = 0; idx < size;) {
-                while (idx < size && data[idx] < 5) ++idx;
-                if (idx == size) break;
-                unsigned s = data[idx];                         // the narrowest class of the stretch
-                std::size_t idx2 = idx + 1;
-                for (; idx2 < size && data[idx2] >= 5; ++idx2) s = std::min<unsigned>(s, data[idx2]);
-                int f = 0;
-                std::uint8_t t = 0;
-                if (idx > 0 && dc_allows(data[idx - 1], s)) {
-                        t = data[idx - 1];
-                        f = 1;
-                        if (idx > 1 && data[idx - 2] == t) f = 2;
+        constexpr std::size_t min_default_gap = 6;
+        constexpr std::array<std::uint8_t, 5> preference{ 4, 2, 0, 3, 1 };
+
+        std::array<bool, 5> present{};
+        for (std::uint8_t v : data | std::views::filter(std::not_fn(is_open))) present[v] = true;
+
+        for (auto gap : data | std::views::chunk_by([](std::uint8_t a, std::uint8_t b) { return is_open(a) == is_open(b); })) {
+                if (!is_open(gap.front())) continue;
+                std::uint8_t const narrowest = std::ranges::min(gap);
+                auto const allowed = [&](std::uint8_t v) { return dc_allows(v, narrowest); };
+                std::span const before(data.begin(), gap.begin()), after(gap.end(), data.end());
+
+                std::optional<std::uint8_t> left, right;
+                if (!before.empty() && allowed(before.back())) left = before.back();
+                if (!after.empty() && allowed(after.front())) right = after.front();
+                bool const left_repeats = left && before.size() > 1 && before.last<2>().front() == *left;
+                bool const right_repeats = right && after.size() > 1 && dc_allows(*right, after[1]);    // or may come to
+
+                auto value = right_repeats && !left_repeats ? right : left.or_else([&] { return right; });
+                if (!value && gap.size() >= min_default_gap) {
+                        auto const it = std::ranges::find_if(preference, [&](std::uint8_t v) { return present[v] && allowed(v); });
+                        value = it != preference.end() ? *it : std::uint8_t{ 1 };       // every class allows 1
                 }
-                if (idx2 < size && dc_allows(data[idx2], s) && f != 2) {
-                        if (!f || (idx2 < size - 1 && dc_allows(data[idx2], data[idx2 + 1]))) t = data[idx2];
-                        f = 1;
-                }
-                if (f) std::fill(data.begin() + std::ptrdiff_t(idx), data.begin() + std::ptrdiff_t(idx2), t);
-                else if (idx2 - idx > 5) std::fill(data.begin() + std::ptrdiff_t(idx), data.begin() + std::ptrdiff_t(idx2), to_val[s - 5]);
-                idx = idx2;
+                if (value) std::ranges::fill(gap, *value);
         }
 }
 
